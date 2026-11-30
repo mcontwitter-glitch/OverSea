@@ -25,6 +25,7 @@ else if (path === '/launchpad/testnet' && import.meta.env.VITE_LP_TESTNET === '1
 else if (path === '/my-packs' || path === '/packs') import('./packs').then(m => m.myPacksPage());
 else if (path === '/deploy-pack-factories') import('./packdeploy');
 else if (path === '/deploy-onchain-factories') import('./onchaindeploy');
+else if (path === '/set-approver') import('./setapprover');
 else if (path === '/deploy-revshare-factory') import('./revsharedeploy');
 else if (path === '/deploy-bridge-v3') import('./bridgev3deploy');
 else if (path === '/launchpad' || /^\/launchpad\/[a-z0-9-]{3,40}$/.test(path)) import('./launchpad');
