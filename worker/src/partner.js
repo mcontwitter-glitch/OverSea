@@ -193,7 +193,7 @@ export function makePartner({ LP, chains, lc, bad, ADDR, HASH, admins, requireSe
 
   function mintLink(slug, ref) {
     const mintUrl = site + '/launchpad/' + slug;
-    const embedUrl = site + '/embed/mint/' + slug + (ref ? ('?ref=' + encodeURIComponent(ref)) : '');
+    const embedUrl = site + '/embed/mint/?slug=' + encodeURIComponent(slug) + (ref ? ('&ref=' + encodeURIComponent(ref)) : '');
     const snippet = '<script src="' + site + '/embed.js" data-slug="' + slug + '"' + (ref ? (' data-ref="' + ref + '"') : '') + '></script>';
     return { mintUrl, embedUrl, snippet };
   }

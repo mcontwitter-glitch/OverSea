@@ -9,8 +9,9 @@ import CFG from '../config/collections.json';
 
 const app = document.getElementById('app')!;
 const path = location.pathname.replace(/\/+$/, '');
-const slug = (path.match(/^\/embed\/mint\/([a-z0-9-]{3,40})$/) || [])[1] || '';
-const refQ = new URLSearchParams(location.search).get('ref') || '';
+const qs = new URLSearchParams(location.search);
+const slug = (path.match(/^\/embed\/mint\/([a-z0-9-]{3,40})$/) || [])[1] || ((qs.get('slug') || '').match(/^[a-z0-9-]{3,40}$/) || [])[0] || '';
+const refQ = qs.get('ref') || '';
 const chains = CFG.chains as Record<string, { name: string; native: string }>;
 const parentOrigin = (() => {
   try { return (location.ancestorOrigins && location.ancestorOrigins[0]) || (document.referrer ? new URL(document.referrer).origin : ''); } catch { return ''; }

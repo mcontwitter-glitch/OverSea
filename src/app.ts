@@ -28,7 +28,7 @@ else if (path === '/deploy-onchain-factories') import('./onchaindeploy');
 else if (path === '/deploy-revshare-factory') import('./revsharedeploy');
 else if (path === '/deploy-bridge-v3') import('./bridgev3deploy');
 else if (path === '/launchpad' || /^\/launchpad\/[a-z0-9-]{3,40}$/.test(path)) import('./launchpad');
-else if (/^\/embed\/mint\/[a-z0-9-]{3,40}$/.test(path)) import('./embed');
+else if (path === '/embed/mint' || /^\/embed\/mint\/[a-z0-9-]{3,40}$/.test(path)) import('./embed');
 else if (/^\/r\/[a-zA-Z0-9][a-zA-Z0-9-]{1,23}$/.test(path)) { const code = path.slice(3).toLowerCase(); captureRef(code); location.replace('/?ref=' + encodeURIComponent(code)); }
 else if (path === '/referrals') import('./referrals');
 else if (path === '/revenue-share') import('./revshare');
