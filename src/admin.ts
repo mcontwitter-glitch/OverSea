@@ -26,6 +26,7 @@ async function loadAppr() { if (!LP_LIVE || !apiFeatures.includes('launchpad')) 
 const app = document.getElementById('app')!; document.title = 'Admin · MultiSea';
 const chains = CFG.chains as Record<string, { name: string; explorer: string }>;
 let pending: any[] | null = null; let err = ''; let drops: any[] | null = null;
+let partners: any = null, partnerSecret = '', partnerMsg = '';
 // Launchpad drop submissions share this review queue. Worker drops: wei prices + allowlistCounts; local preview drops (localhost only,
 // saved by /launchpad/create while the Worker endpoints are undeployed): native prices + allowlist arrays.
 const wei = (v: any) => (typeof v === 'string' && /^\d+$/.test(v) ? +v / 1e18 : +v);
@@ -45,6 +46,38 @@ function dropsHtml(admin: boolean) {
   return `<div class="gh pad">Launchpad drops</div>${loc.length ? '<p class="mut small">Local preview submissions (this browser, localhost only; not from the Worker).</p>' : ''}
    ${remote.map(d => dropCard(d, false)).join('')}${loc.map(d => dropCard(d, true)).join('')}${!remote.length && !loc.length ? '<p class="mut">No pending drops.</p>' : ''}`;
 }
+
+function partnersHtml() {
+  if (!partners) return '<div class="fcard admin"><div class="gh">Partner launch API</div><p class="mut small">Loading…</p></div>';
+  const list = partners.partners || [];
+  const secretBox = partnerSecret ? `<div class="fcard"><p class="ok">Copy this API key now. MultiSea cannot show it again.</p><div class="reflink"><input readonly value="${esc(partnerSecret)}"><button class="bbtn sm" data-act="copykey">Copy</button></div></div>` : '';
+  return `<div class="fcard admin"><div class="gh">Partner launch API</div>
+    <p class="mut small">You issue every key. Partners get no admin or operator role. Creators sign and pay list, prepay, and createDrop themselves. Auto-approve signatures: ${partners.autoSign ? '<b class="ok">worker is configured to sign</b>' : '<b>not configured</b> — set the <span class="mono">LAUNCHPAD_APPROVER_KEY</span> worker secret (the factory approver key) so partner drops can be deployed. Do not paste it here.'}</p>
+    ${partnerMsg ? `<p class="ok small">${esc(partnerMsg)}</p>` : ''}
+    ${secretBox}
+    <div class="gh pad">Issue a key</div>
+    <div class="two"><label>Name<input data-pk="name" placeholder="Partner name"></label><label>Contact<input data-pk="contact" placeholder="email or URL"></label></div>
+    <label>Referral wallet (earnings go here)<input data-pk="wallet" placeholder="0x…"></label>
+    <label>Allowed origins (one https:// URL per line)<textarea data-pk="origins" rows="3" placeholder="https://partner.example"></textarea></label>
+    <label>Moderation webhook (optional)<input data-pk="webhook" placeholder="https://"></label>
+    <button class="bbtn sm" data-act="issue-partner">Issue key</button>
+    <div class="gh pad">Keys</div>
+    ${list.length ? list.map((x: any) => `<div class="frow"><span><b>${esc(x.name)}</b> <span class="mono">${esc(x.id)}</span> · ${esc(x.status)}${x.wallet ? ' · ' + esc(x.wallet.slice(0, 6) + '…' + x.wallet.slice(-4)) : ''}<em>${(x.origins || []).map((o: string) => esc(o)).join(', ') || 'no origins'}</em></span>${x.status === 'active' ? `<span><button class="obtn sm" data-rotate="${esc(x.id)}">Rotate</button> <button class="bbtn sm ghost" data-revoke="${esc(x.id)}">Revoke</button></span>` : ''}</div>`).join('') : '<p class="mut small">No partners yet.</p>'}
+    <div class="gh pad">Delist a partner drop</div>
+    <div class="two"><label>Slug<input data-pk="delslug" placeholder="collection-slug"></label><button class="bbtn sm ghost" data-act="delist-partner" style="align-self:end">Delist</button></div>
+    <div class="gh pad">Moderation inbox</div>
+    ${(partners.inbox || []).length ? partners.inbox.slice(0, 15).map((e: any) => `<div class="frow"><span><b>${esc(e.slug)}</b> · ${esc(e.partner || e.partnerId)} · ${esc(e.creator)}<em>${esc(e.at || '')} · ${esc(e.uris?.baseURI || '')}</em></span></div>`).join('') : '<p class="mut small">No partner submissions yet.</p>'}
+  </div>`;
+}
+async function loadPartners() {
+  const s = getSession(); if (!s?.isAdmin) return;
+  try {
+    const list = await api('/admin/partners', { auth: true });
+    const inbox = await api('/admin/partners/inbox', { auth: true }).catch(() => ({ inbox: [] }));
+    partners = { ...list, inbox: inbox.inbox || [] };
+  } catch (e: any) { err = e.message; partners = { partners: [], inbox: [], autoSign: false }; }
+  render();
+}
 function render() {
   const s = getSession();
   app.innerHTML = `${navHtml('admin')}<section class="page"><h2>${(getSession()?.isFee || isApprover() || feeOwner()) && !getSession()?.isAdmin ? 'Admin' : 'Admin: review queue'}</h2>
@@ -55,6 +88,7 @@ function render() {
     <p>${esc(p.description)}</p><div class="small">${p.deployments.map((d: any) => `<div><img class="cl" src="/logos/${d.chain}.svg" alt=""> ${esc(chains[d.chain]?.name)} <a href="${chains[d.chain]?.explorer}/address/${d.address}" target="_blank" rel="noopener" class="mono">${esc(d.address)}</a></div>`).join('')}</div>
     <div class="qa"><button class="bbtn sm" data-approve="${esc(p.slug)}">Approve</button><button class="bbtn sm ghost" data-reject="${esc(p.slug)}">Reject</button></div></div>`).join('') : '<p class="mut">No pending submissions.</p>') : ''}
   ${dropsHtml(!!s?.isAdmin)}
+  ${s?.isAdmin ? partnersHtml() : ''}
   ${apprHtml()}
   ${s?.isAdmin ? flushHtml() : ''}
   ${s && s.isAdmin ? bridgeAdminHtml() : ''}
@@ -63,10 +97,28 @@ function render() {
   ${s && (s.isAdmin || s.isFee) ? feesHtml() : ''}
   </section>`;
 }
-async function load() { err = ''; const s = getSession(); loadFees(render); if (s && (s.isAdmin || s.isFee)) loadVaultFund(render); if (s && s.isAdmin) loadBridgeAdmin(render); if (!s?.isAdmin) { render(); return; } loadFlush(render).catch(() => {}); try { pending = (await api('/admin/pending', { auth: true })).pending; if (apiFeatures.includes('launchpad')) drops = (await api('/admin/launchpad/pending', { auth: true })).pending; } catch (e: any) { err = e.message; } render(); }
+async function load() { err = ''; const s = getSession(); loadFees(render); if (s && (s.isAdmin || s.isFee)) loadVaultFund(render); if (s && s.isAdmin) loadBridgeAdmin(render); if (!s?.isAdmin) { render(); return; } loadFlush(render).catch(() => {}); loadPartners(); try { pending = (await api('/admin/pending', { auth: true })).pending; if (apiFeatures.includes('launchpad')) drops = (await api('/admin/launchpad/pending', { auth: true })).pending; } catch (e: any) { err = e.message; } render(); }
 app.addEventListener('click', async e => {
   const t = e.target as HTMLElement;
   if (t.dataset.act === 'connect') openConnect();
+
+  if (t.dataset.act === 'copykey') { const i = app.querySelector('.reflink input') as HTMLInputElement; if (i) { navigator.clipboard?.writeText(i.value).catch(() => { i.select(); document.execCommand('copy'); }); partnerMsg = 'Copied.'; render(); } return; }
+  if (t.dataset.act === 'issue-partner') {
+    const val = (k: string) => (app.querySelector(`[data-pk=${k}]`) as HTMLInputElement | HTMLTextAreaElement)?.value?.trim() || '';
+    const origins = val('origins').split(/\n+/).map(s => s.trim()).filter(Boolean);
+    try {
+      const r: any = await api('/admin/partners', { auth: true, body: { name: val('name'), contact: val('contact'), wallet: val('wallet'), origins, webhookUrl: val('webhook') } });
+      partnerSecret = r.secret || ''; partnerMsg = r.note || 'Key issued.'; await loadPartners();
+    } catch (e: any) { err = e.message; render(); } return;
+  }
+  if (t.dataset.revoke) { if (!confirm('Revoke this partner key? New creates and signatures will stop immediately.')) return;
+    try { await api(`/admin/partners/${t.dataset.revoke}/revoke`, { auth: true, body: {} }); partnerSecret = ''; partnerMsg = 'Key revoked.'; await loadPartners(); } catch (e: any) { err = e.message; render(); } return; }
+  if (t.dataset.rotate) { if (!confirm('Rotate this key? The old secret stops working immediately.')) return;
+    try { const r: any = await api(`/admin/partners/${t.dataset.rotate}/rotate`, { auth: true, body: {} }); partnerSecret = r.secret || ''; partnerMsg = r.note || 'Key rotated.'; await loadPartners(); } catch (e: any) { err = e.message; render(); } return; }
+  if (t.dataset.act === 'delist-partner') {
+    const slug = (app.querySelector('[data-pk=delslug]') as HTMLInputElement)?.value?.trim();
+    if (!slug) return;
+    try { await api(`/admin/partners/delist/${slug}`, { auth: true, body: {} }); partnerMsg = 'Delisted /' + slug; await loadPartners(); } catch (e: any) { err = e.message; render(); } return; }
   if (t.dataset.lsign) { const slug = t.dataset.lsign; apprLog = ''; try { const { signApprovals } = await import('./lpchain'); await signApprovals(slug, l => { apprLog += l + '\n'; render(); }); await loadAppr(); } catch (e: any) { apprLog += 'Error: ' + (e?.shortMessage || e?.message || e) + '\n'; render(); } return; }
   if (t.dataset.flush) { if (getSession()?.isAdmin) doFlush(+t.dataset.flush); return; }
   if (t.dataset.claim) { claim(+t.dataset.claim, render); return; }

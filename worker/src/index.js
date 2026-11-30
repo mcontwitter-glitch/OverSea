@@ -10,6 +10,7 @@ import { makeNative, NATIVE_FEE_BPS } from './native.js';
 import { makeOffers } from './offers.js';
 import { makeGrowth } from './growth.js';
 import { makeLaunchpad } from './launchpad.js';
+import { makePartner, lookupPartnerOrigins, partnerCorsHeaders } from './partner.js';
 import { makeHolderAllow } from './holderallow.js';
 import { verifySolanaSetup } from './solswitch.js';
 import { makeBridgeAuto } from './bridgeauto.js';
@@ -429,6 +430,7 @@ const isDropOnTestnet = async (k, factory, drop) => { const c = TCH[k]; if (!c) 
 const launchpad = env => env?.LP_NETWORK === 'testnet'
   ? (_launchpadT ??= makeLaunchpad({ LP: { ...LP, ...LPT0.worker, approver: LPT0.worker.approver ?? LPT0.approver ?? null, platformFeeBps: LPT0.platformFeeBps }, chains: TCH, lc, bad, ADDR, admins, requireSession, isDropOnChain: isDropOnTestnet, resnapAuto }))
   : (_launchpad ??= makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSession, isDropOnChain, verifySolana: programId => verifySolanaSetup({ programId, LP, chains }), onDeployed: (env, d, chain, addr) => bridgeAuto().enqueue(env, d, chain, addr), resnapAuto }));
+let _partner; const partner = () => (_partner ??= makePartner({ LP, chains, lc, bad, ADDR, HASH, admins, requireSession, launchpad: launchpad(), growth: growth(), now: () => Date.now() }));
 const linkBridge = (...a) => makeLinkBridge({ chains, lc, saveCollectionPatch })(...a);
 const publishBridged0 = (...a) => makePublishBridged({ lc, linkBridge })(...a);
 let _be; const bridgeEnrich = () => (_be ??= makeBridgeEnrich({ chains, lc, osFetch, osSlugFor, rpcCall, isStatic: s => !!STATIC[s] }));
@@ -466,7 +468,7 @@ async function handle(req, env, url, ctx) {
   if (p[0] === 's' || (p[0] === 'r' && p.length === 2)) { const r = await makeShare({ getCollection, STATIC, osStats, cached })(req, env, url, p, ctx); if (r) return r; }
   const body = async () => { const b = await req.json().catch(() => null); if (!b || typeof b !== 'object') bad('invalid JSON'); return b; };
 
-  if (M === 'GET' && p[0] === 'health') return { ok: true, chains: Object.keys(chains), lpNetwork: env.LP_NETWORK || 'mainnet', features: ['buy', 'siwe', 'submit', 'admin', 'edit', 'sell', 'native', 'offers', 'growth', 'launchpad', 'packs', 'btc', 'holder-chat', 'profiles', ...(env.MEDIA ? ['media'] : [])] };
+  if (M === 'GET' && p[0] === 'health') return { ok: true, chains: Object.keys(chains), lpNetwork: env.LP_NETWORK || 'mainnet', features: ['buy', 'siwe', 'submit', 'admin', 'edit', 'sell', 'native', 'offers', 'growth', 'launchpad', 'packs', 'btc', 'holder-chat', 'profiles', ...(env.MEDIA ? ['media'] : []), 'partner'] };
   { const a = await lzLegs()(req, env, url, p, M); if (a !== undefined) return a; }
   { const a = await activity().handle(req, env, url, p, M, ctx); if (a !== undefined) return a; }
   { const n = await islandNfts()(req, env, url, p, M, ctx); if (n !== undefined) return n; }
@@ -504,6 +506,7 @@ async function handle(req, env, url, ctx) {
     const h = await holderAllow().handle(req, env, url, p, M, body); if (h !== undefined) return h;
   }
   { const l = await launchpad(env).handle(req, env, url, p, M, body); if (l !== undefined) return l; }
+  { const pt = await partner().handle(req, env, url, p, M, body); if (pt !== undefined) return pt; }
 
   // --- SIWE ---
   if (M === 'GET' && p[0] === 'auth' && p[1] === 'nonce') { const n = rand(12); await env.NONCES.put('n:' + n, '1', { expirationTtl: 600 }); return { nonce: n }; }
@@ -560,7 +563,7 @@ async function handle(req, env, url, ctx) {
   // --- collections ---
   if (M === 'GET' && p[0] === 'collections' && p.length === 1) {
     const list = await env.COLLECTIONS.list({ prefix: 'col:' });
-    const cols = (await Promise.all(list.keys.map(k => env.COLLECTIONS.get(k.name, 'json')))).filter(Boolean).map(c => ({ ...c, creator: c.creator || c.submitter || undefined, submitter: undefined }));
+    const cols = (await Promise.all(list.keys.map(k => env.COLLECTIONS.get(k.name, 'json')))).filter(c => c && c.status !== 'delisted').map(c => ({ ...c, creator: c.creator || c.submitter || undefined, submitter: undefined }));
     const ovr = Object.fromEntries(await Promise.all(Object.keys(STATIC).map(async s => [s, await env.COLLECTIONS.get('ovr:' + s, 'json')])));
     const market = {};
     await Promise.all(cols.map(async c => {
@@ -576,7 +579,7 @@ async function handle(req, env, url, ctx) {
     }));
     return { collections: cols, overrides: ovr, market };
   }
-  if (M === 'GET' && p[0] === 'collections' && p.length === 2) { const c = await getCollection(env, p[1]); if (!c) bad('not found', 404); return { collection: { ...c, creator: c.creator || c.submitter || undefined, submitter: undefined } }; }
+  if (M === 'GET' && p[0] === 'collections' && p.length === 2) { const c = await getCollection(env, p[1]); if (!c || c.status === 'delisted') bad('not found', 404); return { collection: { ...c, creator: c.creator || c.submitter || undefined, submitter: undefined } }; }
   if (M === 'GET' && p[0] === 'collections' && p[2] === 'can-edit') { const a = url.searchParams.get('address'); if (!ADDR.test(a || '')) bad('address required'); return await canEdit(env, p[1], a); }
 
   if (M === 'POST' && p[0] === 'submit') {
@@ -906,7 +909,10 @@ export default {
     if (env.BRIDGE_OPERATOR_PK && env.LP_NETWORK !== 'testnet') ctx.waitUntil(bridgeAuto().scan(env).then(r => console.log('bridge scan', JSON.stringify(r))).catch(e => console.log('bridge scan error', e?.message)).then(() => bridgeAuto().run(env)).then(r => console.log('bridge auto', JSON.stringify(r))).then(() => publishBridged(env)).then(r => r.length && console.log('bridge published', JSON.stringify(r))).catch(e => console.log('bridge auto error', e?.message)));
   },
   async fetch(req, env, ctx) {
-    const url = new URL(req.url); const ch = corsHeaders(req, env); const H = ch || {};
+    const url = new URL(req.url);
+    const partnerExtra = (url.pathname.startsWith('/partner/') || url.pathname.startsWith('/admin/partners')) ? await lookupPartnerOrigins(env, req) : [];
+    const ch = corsHeaders(req, env, partnerExtra) || (partnerExtra.length ? partnerCorsHeaders(req.headers.get('origin') || '', partnerExtra) : null);
+    const H = ch || {};
     // Flood cap first (~200 req/s per IP via the FLOOD ratelimit binding). CORS headers stay on 429.
     const blocked = await floodBlock(env, req, H); if (blocked) return blocked;
     const ip = req.headers.get('cf-connecting-ip') || 'local';

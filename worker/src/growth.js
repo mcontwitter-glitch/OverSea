@@ -128,7 +128,27 @@ export function makeGrowth(d) {
     await put(env, `refsale:${String(Date.now()).padStart(15, '0')}:${orderHash.slice(2, 10)}`, { referrer: by.referrer, buyer: lc(buyer), chain: k, feeWei: feeWei.toString(), amount: amt.toString(), refBps });
     return { referrer: by.referrer, amount: amt.toString() };
   }
+  // Partner mint-fee share: 20% (refBps) of MultiSea's 0.5% platform fee on a partner-launched drop.
+  // Attribution is collection-level (the launching partner), not the minter's first-touch /r/ referrer.
+  // Idempotent per tx + log index. Credits the same refearn:<wallet> ledger as marketplace referrals.
+  async function accrueMintFee(env, { partnerWallet, slug, chain, tx, logIndex, paidWei, feeWei, refBps, partnerId }) {
+    partnerWallet = lc(partnerWallet); if (!partnerWallet || !HASH.test(tx || '')) return null;
+    const idx = Number(logIndex || 0);
+    const idk = `refmint:${lc(tx)}:${idx}`;
+    if (await kvj(env, idk)) return { ok: true, duplicate: true, tx: lc(tx), logIndex: idx };
+    const bps = refBps == null ? (await cfgOf(env)).refBps : Number(refBps);
+    const amt = B(feeWei) * BigInt(bps) / 10000n;
+    const rec = { referrer: partnerWallet, slug, chain, tx: lc(tx), logIndex: idx, paidWei: String(paidWei || 0), feeWei: String(feeWei || 0), amount: amt.toString(), refBps: bps, partnerId: partnerId || null, kind: 'mint', at: new Date().toISOString() };
+    if (amt > 0n) {
+      const ek = 'refearn:' + partnerWallet; const e = (await kvj(env, ek)) || { perChain: {}, sales: 0 };
+      e.perChain[chain] = (B(e.perChain[chain]) + amt).toString(); e.sales = (e.sales || 0) + 1; e.mints = (e.mints || 0) + 1; await put(env, ek, e);
+    }
+    await put(env, idk, rec);
+    await put(env, `refsale:${String(Date.now()).padStart(15, '0')}:${lc(tx).slice(2, 10)}`, rec);
+    return { ok: true, duplicate: false, amount: amt.toString(), referrer: partnerWallet, tx: lc(tx), logIndex: idx };
+  }
   async function refStats(env, addr) {
+
     addr = lc(addr); const code = await registerCode(env, addr);
     const prof = await kvj(env, 'profile:' + addr);
     const slug = await currentSlug(env, addr, prof?.name);
@@ -458,5 +478,5 @@ export function makeGrowth(d) {
     }
     return undefined;
   }
-  return { handle, registerVault, recordVaultFunding, fundState, recordSale, reportTx, bindReferral, registerCode, accrueReferral, refStats, accrueRevshare, claimable, revshareClaim, questEvent, quests, eligibility, bridgeQuest, cleanLeg, createBundle, checkout, bundleLegFilled, settleBundle, bundles, payoutState, cfgOf, chain };
+  return { handle, registerVault, recordVaultFunding, fundState, recordSale, reportTx, bindReferral, registerCode, accrueReferral, accrueMintFee, refStats, accrueRevshare, claimable, revshareClaim, questEvent, quests, eligibility, bridgeQuest, cleanLeg, createBundle, checkout, bundleLegFilled, settleBundle, bundles, payoutState, cfgOf, chain };
 }

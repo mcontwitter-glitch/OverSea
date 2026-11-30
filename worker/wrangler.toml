@@ -55,3 +55,10 @@ type = "ratelimit"
 namespace_id = "1001"
 simple = { limit = 2000, period = 10 }
 
+
+# Per-partner-key cap for /partner/v1 (60 req / 60s). IP flood cap still applies first.
+[[unsafe.bindings]]
+name = "PARTNER_RL"
+type = "ratelimit"
+namespace_id = "1002"
+simple = { limit = 60, period = 60 }

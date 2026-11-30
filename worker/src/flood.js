@@ -8,7 +8,7 @@ export const FLOOD_LIMIT = 2000; // ~200 req/s; abuse ceiling, not a normal-page
 export function edgeTtl(url, req) {
   if (req?.method && req.method !== 'GET') return 0;
   const p = url.pathname;
-  if (p.startsWith('/auth/') || p.startsWith('/admin/') || p === '/profile/nfts' || p.startsWith('/profile/link') || p.startsWith('/launchpad/mine') || p.startsWith('/launchpad/reveal-uri') || p.startsWith('/rpc/')) return 0;
+  if (p.startsWith('/auth/') || p.startsWith('/admin/') || p.startsWith('/partner/') || p === '/profile/nfts' || p.startsWith('/profile/link') || p.startsWith('/launchpad/mine') || p.startsWith('/launchpad/reveal-uri') || p.startsWith('/rpc/')) return 0;
   if (p.startsWith('/activity/')) return 30;
   if (p === '/islands/wallet-nfts') return 30;
   if (p === '/health') return 30;

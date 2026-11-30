@@ -142,7 +142,7 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
   // deployed: true only once POST /launchpad/deployed verified a contract on-chain against a factory (status 'live').
   // Approved drops without one stay deployed: false, and the site shows them as "Coming soon". (Additive field.)
   // Delayed reveal: the revealed baseURI stays private until the creator reveals (GET /launchpad/reveal-uri/<slug>).
-  const pub = d => ({ ...d, creator: d.creator || d.submitter, bridgePrepay: undefined, baseURI: d.reveal === 'delayed' ? undefined : d.baseURI, submitter: undefined, approval: undefined, allowlists: undefined, deployed: d.status === 'live' && Array.isArray(d.deployments) && d.deployments.length > 0 });
+  const pub = d => ({ ...d, creator: d.creator || d.submitter, bridgePrepay: undefined, baseURI: d.reveal === 'delayed' ? undefined : d.baseURI, submitter: undefined, approval: undefined, allowlists: undefined, deployed: d.status === 'live' && Array.isArray(d.deployments) && d.deployments.length > 0, partnerId: d.partnerId || undefined, partnerCode: d.partnerCode || undefined, source: d.source || undefined });
 
   const AG = LP.agentDrops || { enabled: false };
   // Agent drop: single chain; full phases via AgentDropKit; art = uploaded media folder (+ optional death image), metadata JSON onchain.
@@ -460,8 +460,8 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
         await K.put('lp:solana', JSON.stringify(rec)); await loadSol(env, true);
         return { ok: true, on: true, programId: m[1], store: v.store };
       }
-      if (M === 'GET' && p[1] === 'drops' && p.length === 2) { const l = await K.list({ prefix: 'ldrop:' }); return { drops: (await Promise.all(l.keys.map(k => K.get(k.name, 'json')))).filter(Boolean).map(pub) }; }
-      if (M === 'GET' && p[1] === 'drops' && p.length === 3) { const d = await K.get('ldrop:' + p[2], 'json'); if (!d) bad('not found', 404); return { drop: pub(d) }; }
+      if (M === 'GET' && p[1] === 'drops' && p.length === 2) { const l = await K.list({ prefix: 'ldrop:' }); return { drops: (await Promise.all(l.keys.map(k => K.get(k.name, 'json')))).filter(d => d && d.status !== 'delisted' && d.status !== 'rejected').map(pub) }; }
+      if (M === 'GET' && p[1] === 'drops' && p.length === 3) { const d = await K.get('ldrop:' + p[2], 'json'); if (!d || d.status === 'delisted') bad('not found', 404); return { drop: pub(d) }; }
       if (M === 'GET' && p[1] === 'proof' && p.length === 5) {
         const ph = Number(p[3]); const raw = decodeURIComponent(p[4] || '');
         const a = ADDR.test(raw) ? lc(raw) : raw;
@@ -496,6 +496,10 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
         const s = await requireSession(req, env); const d = await K.get('ldrop:' + p[2], 'json'); if (!d) bad('not found', 404);
         if (lc(d.submitter) !== s.address) bad('only the creator can request a deploy approval', 403);
         const b = await body(); const chain = b.chain;
+        if (d.source === 'partner' && d.partnerId) {
+          const pr = await env.COLLECTIONS.get('partner:' + d.partnerId, 'json');
+          if (!pr || pr.status !== 'active') bad('partner API key revoked', 403);
+        }
         if (chain === 'solana') {
           if (env.LAUNCHPAD_APPROVER_KEY) { const t = solApproval(d, BigInt(Math.floor(now() / 1000) + LP.approvalTtlSec));
             return { ...t.out, signature: await privateKeyToAccount(env.LAUNCHPAD_APPROVER_KEY).signMessage({ message: { raw: t.digest } }) }; }
@@ -602,5 +606,5 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
     }
     return undefined;
   }
-  return { handle, validate, initParams };
+  return { handle, validate, initParams, pub };
 }

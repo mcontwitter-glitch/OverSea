@@ -793,3 +793,14 @@ a.ulink{color:inherit;text-decoration:none}a.ulink:hover{text-decoration:underli
 .ba-note a{color:#45bdfa}.ba-note .ba-addr{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:6px 0}
 .ba-note .ba-addr .mono{overflow-wrap:anywhere;word-break:break-all}.ba-note .obtn.sm{padding:4px 10px;font-size:12px;cursor:pointer}
 .wbox.fnd{max-width:540px}.wbox.fnd .ba-note{margin:0 0 8px}
+
+/* Partner mint embed (/embed/mint/<slug>) */
+body.embedbody{background:#0b0b0b;margin:0}
+body.embedbody #app{min-height:100vh}
+.embedcard{padding:18px 16px 22px;max-width:420px;margin:0 auto;color:#eee}
+.embedbrand{display:inline-block;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#8fa3b5;text-decoration:none;margin-bottom:10px}
+.embedart{width:100%;aspect-ratio:1;object-fit:cover;border-radius:14px;background:#141414;margin:8px 0 12px}
+.embedcard h1{font-size:22px;margin:0 0 6px}
+.embedprice{font-size:16px;margin:10px 0 14px}
+.embedcard .bbtn{width:100%;margin-top:12px}
+.embedcard input[type=number]{width:72px;margin-left:8px}
