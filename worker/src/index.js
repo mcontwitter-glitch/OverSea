@@ -920,6 +920,11 @@ export default {
     if (url.pathname.startsWith('/sol/meta/') || url.pathname.startsWith('/sol/img/')) { const r = await solMeta()(req, env, url, ctx); if (r) return r; }
     if (url.pathname.startsWith('/img/ipfs/')) return ipfsImg().handle(req, url, ctx);
     if (url.pathname.startsWith('/onchain-uri/')) { const r = await handleOnchainUri(req, env, url, { chains: { ...chains, ...(LP.mainnet?.chains || {}) }, kv: env.COLLECTIONS }); if (r) return r; }
+    // GitHub Pages has no wildcard SPA rewrite; /embed/mint/<slug> is served here with the site shell (200) so partner iframes load.
+    if ((url.hostname === 'multisea.io' || url.hostname === 'www.multisea.io') && url.pathname.startsWith('/embed/') && (req.method === 'GET' || req.method === 'HEAD')) {
+      const shell = await fetch('https://multisea.io/index.html');
+      if (shell.ok) return new Response(req.method === 'HEAD' ? null : await shell.text(), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=60' } });
+    }
     if (req.headers.get('origin') && !ch) return new Response(JSON.stringify({ error: 'origin not allowed' }), { status: 403, headers: { 'content-type': 'application/json' } });
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: H });
     // Abuse-only per-IP caps for live origin work. Cache hits (below) never count.
