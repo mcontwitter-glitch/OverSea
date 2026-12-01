@@ -358,6 +358,13 @@ async function osItems(env, col, chainKey, next) {
   return { chain: d.chain, next: j.next || null, nfts: (j.nfts || []).map(n => ({ id: Number(n.identifier), name: n.name, image: publicImage(n.display_image_url || n.image_url || ''), chain: d.chain })) };
 }
 
+// One NFT's traits for the community page's item card (src/dyn.ts).
+async function osNft(env, col, chainKey, id) {
+  const d = (col.deployments || []).find(x => x.chain === chainKey); const os = d && chains[d.chain]?.openseaSlug; if (!os) return { traits: [] };
+  const n = (await (await osFetch(env, `/chain/${os}/contract/${d.address}/nfts/${id}`)).json().catch(() => ({}))).nft || {};
+  return { chain: d.chain, id: Number(id), name: n.name || null, image: publicImage(n.display_image_url || n.image_url || ''), description: n.description || '', traits: (n.traits || []).map(t => ({ type: String(t.trait_type ?? ''), value: String(t.value ?? '') })) };
+}
+
 // ---------- selling helpers ----------
 const OS_FEE = '0x0000a26b00c1f0df003000390027140000faa719';
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -440,6 +447,24 @@ const publishBridged = async (env, only) => { const r = await publishBridged0(en
 // Bridge-listed KV collection (not a static one) for activity / owners / holder chat.
 const bridgedCol = async (env, slug) => (STATIC[slug] ? null : (c => (isBridgedCol(c) ? c : null))(await env.COLLECTIONS.get('col:' + slug, 'json')));
 const bridgedCols = env => bridgeEnrich().list(env);
+// Any other approved KV collection (a plain listing such as Ohmies: one chain, no escrow) gets Activity and Holders too.
+// Its id range matches the page (src/dyn.ts loadLiveCounts): idStart ?? 1, idEnd ?? supply ?? maxSupply() ?? totalSupply().
+const isListedCol = c => !!c && !c.static && c.status === 'approved' && (c.deployments || []).some(d => chains[d.chain]);
+async function withIdRange(c) {
+  if (c.idEnd) return c;
+  let n = Number(c.supply || c.maxSupply || 0);
+  const d = (c.deployments || []).find(x => chains[x.chain]);
+  for (const sel of ['0xd5abeb01', '0x18160ddd']) { if (n || !d) break; const r = await rpcCall(d.chain, d.address, sel).catch(() => null); if (r && r.length >= 66) n = Number(BigInt(r.slice(0, 66))); }
+  if (!n || n > 100000) return c;
+  return { ...c, idStart: Number.isInteger(c.idStart) ? c.idStart : 1, idEnd: n };
+}
+const listedCol = async (env, slug) => { if (STATIC[slug]) return null; const c = await env.COLLECTIONS.get('col:' + slug, 'json'); return isBridgedCol(c) ? c : isListedCol(c) ? withIdRange(c) : null; };
+async function listedCols(env) {
+  const K = env.COLLECTIONS; const names = []; let cursor;
+  do { const l = await K.list({ prefix: 'col:', cursor }); names.push(...l.keys.map(k => k.name)); cursor = l.list_complete ? undefined : l.cursor; } while (cursor);
+  const cols = (await Promise.all(names.map(n => K.get(n, 'json')))).filter(c => c && !STATIC[c.slug] && (isBridgedCol(c) || isListedCol(c)));
+  return Promise.all(cols.map(c => (isBridgedCol(c) ? c : withIdRange(c).catch(() => c))));
+}
 let _ba; const bridgeAuto = () => (_ba ??= makeBridgeAuto({ rpcsFor: k => chains[k]?.rpcs, onPublish: async (env, job) => { const slug = await env.COLLECTIONS.get('idx:' + job.native + ':' + job.nft); if (slug) await linkBridge(env, slug); else await publishBridged(env, job.slug); } }));
 // EVM message check shared with SIWE: EOA first, then ERC-1271 smart wallets on each chain.
 async function verifyEvmMessage(address, message, signature) {
@@ -454,10 +479,10 @@ let _sollink; const solanaLink = () => (_sollink ??= makeSolanaLink({ lc, bad, A
 let _profiles; const profiles = () => (_profiles ??= makeProfiles({ CFG, lc, bad, ADDR, requireSession, rpcFanout, osFetch, wl: walletLink() }));
 let _chat; const holderChat = () => (_chat ??= makeHolderChat({ CFG, lc, bad, ADDR, admins, requireSession, getCollection, rpcFanout, canEdit, getDyn: bridgedCol }));
 let _btc; const btcRoutes = () => (_btc ??= makeBtcRoutes({ bad }));
-let _activity; const activity = () => (_activity ??= makeActivity({ chains, lc, STATIC, cached, getDyn: bridgedCol, listDyn: bridgedCols }));
+let _activity; const activity = () => (_activity ??= makeActivity({ chains, lc, STATIC, cached, getDyn: listedCol, listDyn: listedCols }));
 let _lzlegs; const lzLegs = () => (_lzlegs ??= makeLzLegs({ LP, chains }));
 let _inft; const islandNfts = () => (_inft ??= makeIslandNfts({ CFG, chains, lc, rpcFanout, cached }));
-let _owners; const owners = () => (_owners ??= makeOwners({ chains, STATIC, getCollection, lc, getDyn: bridgedCol, listDyn: bridgedCols }));
+let _owners; const owners = () => (_owners ??= makeOwners({ chains, STATIC, getCollection, lc, getDyn: listedCol, listDyn: listedCols }));
 let _solmeta; const solMeta = () => (_solmeta ??= makeSolMeta({ CFG }));
 let _ipfsimg; const ipfsImg = () => (_ipfsimg ??= makeIpfsImg());
 let _growth; const growth = () => (_growth ??= makeGrowth({ CFG, chains, lc, bad, ADDR, HASH, getCollection, feeWallet, admins, requireSession, canEdit, relayFetch, saveCollectionPatch }));
@@ -809,6 +834,7 @@ async function handle(req, env, url, ctx) {
     const col = await getCollection(env, p[1]); if (!col || col.status !== 'approved') bad('not found', 404);
     if (p[2] === 'listings') { const rows = await cached(`l4:${p[1]}`, LISTING_TTL, () => osListings(env, col), LISTING_SWR, ctx); return listingJson({ listings: await listingImages().enrich(env, col, rows, ctx) }); }
     if (p[2] === 'stats') return { stats: await cached(`s:${p[1]}`, 300, () => osStats(env, col)) };
+    if (p[2] === 'nft') { const ch = url.searchParams.get('chain') || ''; const id = url.searchParams.get('id') || ''; if (!ID.test(id)) bad('bad id'); return await cached(`n:${p[1]}:${ch}:${id}`, 600, () => osNft(env, col, ch, id)); }
     if (p[2] === 'items') { const ch = url.searchParams.get('chain') || ''; const nx = url.searchParams.get('next') || ''; if (nx.length > 400) bad('bad cursor'); return await cached(`i:${p[1]}:${ch}:${nx}`, 600, () => osItems(env, col, ch, nx)); }
   }
 
