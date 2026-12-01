@@ -81,7 +81,7 @@ async function loadPartners() {
 function render() {
   const s = getSession();
   app.innerHTML = `${navHtml('admin')}<section class="page"><h2>${(getSession()?.isFee || isApprover() || feeOwner()) && !getSession()?.isAdmin ? 'Admin' : 'Admin: review queue'}</h2>
-  ${!apiReady ? soon('Admin review') : !wallet.address ? '<p>Connect the admin wallet.</p><button class="bbtn sm" data-act="connect">Connect wallet</button>' : !s ? (feeOwner() ? '' : '<p>Sign in to prove you control the admin wallet.</p><button class="bbtn sm" data-act="signin">Sign in</button>') : !s.isAdmin && !s.isFee && !isApprover() && !feeOwner() ? '<p class="err">This wallet is not an admin.</p>' : ''}
+  ${!apiReady ? soon('Admin review') : !wallet.address ? '<p>Connect the admin wallet.</p><button class="bbtn sm" data-act="connect">Connect wallet</button>' : !s ? '<p>Sign in to see the review queue and admin tools.</p><button class="bbtn sm" data-act="signin">Sign in</button>' : !s.isAdmin && !s.isFee && !isApprover() && !feeOwner() ? '<p class="err">This wallet is not an admin.</p>' : ''}
   ${err ? `<p class="err">${esc(err)}</p>` : ''}
   ${wallet.address && wallet.address.toLowerCase() === '0xb19f00e095b1387061d73751c772bba848d196b1' ? '<p class="mut small"><a href="/deploy-offers">Deploy collection offers ↗</a> · <a href="/deploy-island-wallets">Deploy Island wallets ↗</a></p>' : ''}
   ${pending ? (pending.length ? pending.map(p => `<div class="qcard"><div class="qh">${p.logo ? `<img src="${esc(media(p.logo))}" alt="">` : ''}<div><b>${esc(p.name)}</b> <span class="mut">/c/${esc(p.slug)}</span><div class="mut small">by ${esc(p.submitter)} · ${esc(p.submittedAt)}</div></div></div>
