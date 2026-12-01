@@ -4,7 +4,21 @@ import { parseAbi, encodeFunctionData, decodeFunctionResult } from 'viem';
 const MC = '0xcA11bde05977b3631167028862bE2a173976CA11';
 const ABI = parseAbi(['function balanceOf(address) view returns (uint256)', 'function ownerOf(uint256) view returns (address)', 'function tokenOfOwnerByIndex(address,uint256) view returns (uint256)', 'function balanceOf(address,uint256) view returns (uint256)']);
 const AGG = parseAbi(['function aggregate3((address target,bool allowFailure,bytes callData)[] calls) payable returns ((bool success,bytes returnData)[])']);
-export function makeWalletNfts({ CFG, rpcFanout, accountNfts, bad, ADDR }) {
+// Approved MultiSea collections from KV (Claymons, Winnie-the-Pooh, Ohmies, ...) come from the Worker's on-chain owner
+// snapshots (ownerOf over every id on every chain, rebuilt by the */5 cron): every token the wallet holds is listed on the
+// first load, not just what is in OpenSea's first page. OpenSea entries for those contracts are dropped (no duplicates);
+// their images/names are reused, and any missing image is filled by tokenURI metadata (listingimg.js, KV-cached).
+export function heldFromSnapshots(cols, address, selected) {
+  const a = address.toLowerCase(); const held = [], scanned = new Set();
+  for (const { col, snap } of cols) for (const [chain, v] of Object.entries(snap.chains || {})) {
+    if (!selected.includes(chain) || (snap.failed || []).includes(chain) || !Array.isArray(v.o)) continue;
+    const contract = String(v.address).toLowerCase(); scanned.add(chain + ':' + contract);
+    const j = snap.addrs.indexOf(a); if (j < 0) continue;
+    v.o.forEach((x, i) => { if (x === j) held.push({ col, chain, contract, id: String(snap.idStart + i) }); });
+  }
+  return { held, scanned };
+}
+export function makeWalletNfts({ CFG, rpcFanout, accountNfts, bad, ADDR, heldCols = async () => [], fillImages = async (env, col, rows) => rows }) {
   const keys = ['base', 'ethereum', 'apechain', 'bnb', 'robinhood'];
   async function onchain(address, selected) {
     const nfts = [], errors = [], scanned = new Set(), failedChains = new Set();
@@ -72,10 +86,21 @@ export function makeWalletNfts({ CFG, rpcFanout, accountNfts, bad, ADDR }) {
         return accountNfts(env, address, k, next);
       }));
       const owned = !next ? await onchain(address, selected) : { nfts: [], errors: [], scanned: new Set(), failedChains: new Set() };
-      const fromIndex = parts.flatMap(x => x.nfts).filter(n => !owned.scanned.has(n.chain + ':' + String(n.contract).toLowerCase()));
-      const dedup = new Map([...fromIndex, ...owned.nfts].map(n => [n.chain + ':' + n.contract.toLowerCase() + ':' + n.id, n]));
+      const snaps = await heldFromSnapshots(await heldCols(env).catch(e => { console.log('heldCols', e?.message); return []; }), address, selected);
+      const osAll = parts.flatMap(x => x.nfts); const osBy = new Map(osAll.map(n => [n.chain + ':' + String(n.contract).toLowerCase() + ':' + n.id, n]));
+      const fromSnap = [];
+      if (!next) {
+        const byCol = new Map(); for (const h of snaps.held) (byCol.get(h.col) || byCol.set(h.col, []).get(h.col)).push(h);
+        for (const [col, hs] of byCol) {
+          const rows = hs.map(h => { const o = osBy.get(h.chain + ':' + h.contract + ':' + h.id); return { chain: h.chain, id: Number(h.id), contract: h.contract, name: o?.name || '', image: o?.image || '' }; });
+          const need = rows.filter(r => !r.image); if (need.length) await Promise.race([fillImages(env, col, need).catch(() => {}), new Promise(r => setTimeout(r, 15000))]);
+          for (const r of rows) fromSnap.push({ chain: r.chain, contract: r.contract, id: String(r.id), name: r.name || `${col.name} #${r.id}`, collection: col.slug, image: r.image || null, standard: 'erc721' });
+        }
+      }
+      const fromIndex = osAll.filter(n => { const ck = n.chain + ':' + String(n.contract).toLowerCase(); return !owned.scanned.has(ck) && !snaps.scanned.has(ck); });
+      const dedup = new Map([...fromIndex, ...owned.nfts, ...fromSnap].map(n => [n.chain + ':' + n.contract.toLowerCase() + ':' + n.id, n]));
       const failed = selected.filter((k, i) => parts[i].error || owned.failedChains.has(k));
-      const result = { address, nfts: [...dedup.values()], failed, unsupported: selected.filter((k, i) => parts[i].unsupported), cursors: Object.fromEntries(selected.map((k, i) => [k, parts[i].next]).filter(([, n]) => n)), notes: !next ? ['MultiSea collections (LIL FOOTS, Island\'s) are read on-chain; other collections depend on OpenSea indexing.', ...owned.errors] : [], at: Date.now() };
+      const result = { address, nfts: [...dedup.values()], failed, unsupported: selected.filter((k, i) => parts[i].unsupported), cursors: Object.fromEntries(selected.map((k, i) => [k, parts[i].next]).filter(([, n]) => n)), notes: !next ? ['MultiSea collections are read on-chain; other collections depend on OpenSea indexing.', ...owned.errors] : [], at: Date.now() };
       await cache.put(cacheReq, new Response(JSON.stringify(result), { headers: { 'cache-control': `public, max-age=${failed.length ? 10 : 30}` } }));
       return result;
     })().finally(() => inflight.delete(ik));

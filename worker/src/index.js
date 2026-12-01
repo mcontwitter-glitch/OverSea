@@ -476,7 +476,17 @@ let _wl; const walletLink = () => (_wl ??= makeWalletLink({ lc, bad, ADDR, rand,
 let _ha; const holderAllow = () => (_ha ??= makeHolderAllow({ CFG, chains, lc, bad, ADDR, rpcFanout, LP, getCollection, walletLink: walletLink() }));
 const resnapAuto = (env, d) => holderAllow().resnapDrop(env, d);
 let _sollink; const solanaLink = () => (_sollink ??= makeSolanaLink({ lc, bad, ADDR, rand, verifyEvm: verifyEvmMessage, wl: walletLink() }));
-let _profiles; const profiles = () => (_profiles ??= makeProfiles({ CFG, lc, bad, ADDR, requireSession, rpcFanout, osFetch, wl: walletLink() }));
+// Approved KV collections with a fresh owner snapshot, for the profile gallery (worker/src/walletnfts.js). Memoized 60s per isolate.
+let _held = { at: 0, v: null };
+async function heldCols(env) {
+  if (_held.v && Date.now() - _held.at < 60_000) return _held.v;
+  const K = env.COLLECTIONS; const names = []; let cursor;
+  do { const l = await K.list({ prefix: 'col:', cursor }); names.push(...l.keys.map(k => k.name)); cursor = l.list_complete ? undefined : l.cursor; } while (cursor);
+  const cols = (await Promise.all(names.map(n => K.get(n, 'json')))).filter(c => c && !STATIC[c.slug] && (isBridgedCol(c) || isListedCol(c)));
+  const v = (await Promise.all(cols.map(async col => ({ col, snap: await owners().get(env, col.slug).catch(() => null) })))).filter(x => x.snap);
+  _held = { at: Date.now(), v }; return v;
+}
+let _profiles; const profiles = () => (_profiles ??= makeProfiles({ CFG, lc, bad, ADDR, requireSession, rpcFanout, osFetch, wl: walletLink(), heldCols, fillImages: (env, col, rows) => listingImages().enrich(env, col, rows) }));
 let _chat; const holderChat = () => (_chat ??= makeHolderChat({ CFG, lc, bad, ADDR, admins, requireSession, getCollection, rpcFanout, canEdit, getDyn: bridgedCol }));
 let _btc; const btcRoutes = () => (_btc ??= makeBtcRoutes({ bad }));
 let _activity; const activity = () => (_activity ??= makeActivity({ chains, lc, STATIC, cached, getDyn: listedCol, listDyn: listedCols }));

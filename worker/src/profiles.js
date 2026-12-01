@@ -10,7 +10,7 @@ const cleanText = (s, n) => String(s || '').replace(/<[^>]*>/g, '').replace(/[\u
 // BNB has none, so it is reported under `unsupported` (client may fill via Insight).
 const GALLERY_CHAINS = ['base', 'ethereum', 'bnb', 'apechain', 'robinhood'];
 
-export function makeProfiles({ CFG, lc, bad, ADDR, requireSession, rpcFanout, osFetch, wl }) {
+export function makeProfiles({ CFG, lc, bad, ADDR, requireSession, rpcFanout, osFetch, wl, heldCols, fillImages }) {
   const key = a => 'profile:' + lc(a);
   const chains = CFG.chains;
   async function one(env, address) {
@@ -58,7 +58,7 @@ export function makeProfiles({ CFG, lc, bad, ADDR, requireSession, rpcFanout, os
     }
     return { nfts: [], next: null, error: 'unavailable' };
   }
-  const walletNfts = makeWalletNfts({ CFG, rpcFanout, accountNfts, bad, ADDR });
+  const walletNfts = makeWalletNfts({ CFG, rpcFanout, accountNfts, bad, ADDR, heldCols, fillImages });
   const solWalletNfts = makeSolWalletNfts({ CFG, rpcFanout, bad });
   return {
     one,
