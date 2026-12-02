@@ -44,11 +44,20 @@
    "feed": "0x697e794251316B02c16b7Be66bae6c98aB702bE5",
    "eid": 30416,
    "chainId": 4663,
-   "factory": "0x85F8EcA695CD9293ce292590B875e4BE5f8c6E55",
-   "mirrorDeployer": "0x68E712847C58B489f648F5397e3dDd3a5f915ce4",
+   "factory": "0xd90243Fc292B19a11333C9A901e134518e869c3b",
+   "mirrorDeployer": "0x88109ed78aa8d372F93D6f7dd2C1a6e6F6163FD1",
    "refuel": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419",
    "refuelWired": true,
-   "escrowDeployer": "0xdfB955F470A676248AC9B6c36Bd4C28b95A53D41"
+   "escrowDeployer": "0x08BA5483DDAA6b4Dd0De0EeB0cA925c38a6aa6a1",
+   "priorV3": {
+    "factory": "0x85F8EcA695CD9293ce292590B875e4BE5f8c6E55",
+    "escrowDeployer": "0xdfB955F470A676248AC9B6c36Bd4C28b95A53D41",
+    "mirrorDeployer": "0x68E712847C58B489f648F5397e3dDd3a5f915ce4"
+   },
+   "priorFactories": [
+    "0x85F8EcA695CD9293ce292590B875e4BE5f8c6E55",
+    "0x6a140fdBa6b79716FF607EA72cbCe09Df8ABd81D"
+   ]
   }
  },
  "listings": {

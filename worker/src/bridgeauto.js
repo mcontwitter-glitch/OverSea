@@ -33,6 +33,16 @@ const LOOKBACK = 100000, MAXSPAN = 40000, LEASE_MS = 4 * 60 * 1000;
 const NOGAS = /insufficient funds|exceeds the balance|gas required exceeds allowance|insufficient balance/i;
 const lc = s => String(s || '').toLowerCase();
 const MAX_TX_PER_RUN = 8, MAX_TRIES = 6;
+// Current factory is used for new listPrepaid / deployMirror / wire. priorFactories stay in
+// /bridge/direct and the Listed-log scan so existing collections (Claymons, Winnie, any prior V3 listing) still resolve.
+const factoriesOf = ch => {
+  const out = [], seen = new Set();
+  for (const a of [ch.factory, ...(ch.priorFactories || [])]) {
+    const x = lc(a); if (!x || x === '0x' + '0'.repeat(40) || seen.has(x)) continue;
+    seen.add(x); out.push(a);
+  }
+  return out;
+};
 
 export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fetchImpl = fetch, clients, rpcsFor, onPublish, now = () => Date.now() } = {}) {
   let cfgP = null;
@@ -171,13 +181,14 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
     return { known: true, slug: j.slug, state, step: j.step, chains: n, mirrors: m, wired: w, message: state === 'waiting-gas' ? 'Waiting for gas to reach the deployer on a chain; this resumes automatically.' : state === 'held' ? 'MultiSea is checking your collection’s token range; an admin will resume this.' : state === 'failed' ? 'Deployment hit an error; MultiSea has been alerted and will retry.' : undefined };
   };
   // Verify one Listed event against the chain, then queue a job at the `refuel` step. One job per native nft (bnft marker).
-  async function enqueueListed(env, c, chain, a, block, txHash) {
+  async function enqueueListed(env, c, chain, a, block, txHash, factory) {
     const K = env.COLLECTIONS; const nft = lc(a.nft); const ch = c.chains[chain];
     const have = await K.get('bnft:' + chain + ':' + nft); if (have) return { slug: have, existing: true };
     const eids = a.eids.map(Number), ks = eids.map(e => keyByEid(c, e));
     if (ks.length < 2 || ks.some(x => !x) || new Set(ks).size !== ks.length || ks[0] !== chain || ks.some(x => !c.chains[x].factory)) throw perm('listing chains are not all supported');
     const { pub } = mk(c, chain);
-    const esc = lc(await pub.readContract({ address: ch.factory, abi: FAC, functionName: 'escrowOf', args: [a.nft] }));
+    const fac = factory || ch.factory;
+    const esc = lc(await pub.readContract({ address: fac, abi: FAC, functionName: 'escrowOf', args: [a.nft] }));
     if (esc !== lc(a.escrow) || esc === '0x0000000000000000000000000000000000000000') throw perm('escrow does not match the factory registry');
     const prev = await findJobByNft(K, chain, nft); if (prev) { await kput(K, 'bnft:' + chain + ':' + nft, prev.slug); return { slug: prev.slug, existing: true }; }
     const meta = await readMeta(c, chain, nft); const slug = await resolveSlug(K, chain, nft, meta, Number(a.id));
@@ -187,7 +198,7 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
     await kput(K, 'bjob:' + slug, JSON.stringify(job)); await kput(K, 'bnft:' + chain + ':' + nft, slug);
     return { slug, existing: false, job };
   }
-  // POST /bridge/direct {chain, tx}: public, safe because the Listed event is checked on-chain against the configured factory.
+  // POST /bridge/direct {chain, tx}: public, safe because the Listed event is checked on-chain against the current factory or a prior one for this chain.
   async function enqueueDirect(env, { chain, tx }) {
     const c = await cfg(); const ch = c.chains[chain]; const K = env.COLLECTIONS;
     if (!ch?.factory) throw perm('unsupported chain'); if (!/^0x[0-9a-fA-F]{64}$/.test(tx || '')) throw perm('bad tx hash');
@@ -195,9 +206,10 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
     const { pub } = mk(c, chain);
     const r = await pub.getTransactionReceipt({ hash: tx }).catch(() => null); if (!r) throw perm('transaction not found yet; wait for it to confirm', 404);
     if (r.status !== 'success') throw perm('that transaction reverted');
-    const evs = parseEventLogs({ abi: FAC, logs: r.logs.filter(l => lc(l.address) === lc(ch.factory)), eventName: 'Listed' });
+    const facs = new Set(factoriesOf(ch).map(lc));
+    const evs = parseEventLogs({ abi: FAC, logs: r.logs.filter(l => facs.has(lc(l.address))), eventName: 'Listed' });
     if (!evs.length) throw perm('no MultiSea Listed event from the factory in that transaction');
-    let first = null; for (const ev of evs) { const o = await enqueueListed(env, c, chain, ev.args, r.blockNumber, tx); first ||= ev.args.nft; }
+    let first = null; for (const ev of evs) { const o = await enqueueListed(env, c, chain, ev.args, r.blockNumber, tx, ev.address); first ||= ev.args.nft; }
     await kput(K, 'btx:' + chain + ':' + lc(tx), JSON.stringify({ nft: lc(first) }));
     return directStatus(env, chain, first);
   }
@@ -215,14 +227,18 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
         const head = Math.max(0, Number(await pub.getBlockNumber()) - 2);
         let last = Number(await K.get('bscan:' + k)); if (!last) last = Math.max(0, head - LOOKBACK);
         let span = MAXSPAN, from = last + 1, rounds = 0;
+        const facs = factoriesOf(ch);
         while (from <= head && rounds++ < 8) {
           const to = Math.min(head, from + span - 1); let logs;
-          try { logs = await pub.getLogs({ address: ch.factory, event: LISTED, fromBlock: BigInt(from), toBlock: BigInt(to) }); }
+          try {
+            logs = [];
+            for (const fac of facs) logs.push(...await pub.getLogs({ address: fac, event: LISTED, fromBlock: BigInt(from), toBlock: BigInt(to) }));
+          }
           catch (e) { if (span > 2000) { span = Math.max(2000, Math.floor(span / 4)); continue; } throw e; }
           for (const l of logs) {
             const t = await pub.getTransaction({ hash: l.transactionHash });
-            if (await pub.readContract({ address: ch.factory, abi: OPS, functionName: 'operators', args: [t.from] })) continue; // launchpad listPrepaid: already has its own job
-            try { const r = await enqueueListed(env, c, k, l.args, l.blockNumber, l.transactionHash); if (!r.existing) out[k].enqueued.push(r.slug); }
+            if (await pub.readContract({ address: l.address, abi: OPS, functionName: 'operators', args: [t.from] })) continue; // launchpad listPrepaid: already has its own job
+            try { const r = await enqueueListed(env, c, k, l.args, l.blockNumber, l.transactionHash, l.address); if (!r.existing) out[k].enqueued.push(r.slug); }
             catch (e) { if (!e.perm) throw e; console.log('bridge scan skipped', k, l.transactionHash, e.message); }
           }
           await kput(K, 'bscan:' + k, String(to)); out[k].to = to; from = to + 1;

@@ -26,7 +26,7 @@ function world(opts = {}) {
         const nft = W.nfts[lc(address)];
         if (nft) { if (fn === 'name') return nft.name; if (fn === 'symbol') return nft.symbol; if (fn === 'totalSupply') { if (nft.totalSupply == null) throw new Error('revert'); return nft.totalSupply; } if (fn === 'baseURI') { if (!nft.baseURI) throw new Error('revert'); return nft.baseURI; }
           if (fn === 'tokenURI') { if (!nft.ids.has(Number(args[0]))) throw new Error('revert'); return (nft.baseURI || 'ipfs://x/') + args[0]; } if (fn === 'ownerOf') { if (!nft.ids.has(Number(args[0]))) throw new Error('revert'); return addr(0x77); } throw new Error('revert ' + fn); }
-        if (fn === 'escrowOf') return W.escrowOf[k + ':' + lc(args[0])] || ZERO;
+        if (fn === 'escrowOf') return W.escrowOf[lc(address) + ':' + lc(args[0])] || W.escrowOf[k + ':' + lc(args[0])] || ZERO;
         if (fn === 'quote') return 1000n;
         if (fn === 'operators') return lc(args[0]) === lc(W.op);
         if (fn === 'gasWallet') return W.op;
@@ -35,7 +35,7 @@ function world(opts = {}) {
       },
       getBalance: async ({ address }) => (lc(address) === lc(W.op) ? W.bal[k] : 0n), getGasPrice: async () => W.gp, getBlockNumber: async () => BigInt(W.head[k]),
       getTransactionReceipt: async ({ hash }) => W.receipts[hash] || null, waitForTransactionReceipt: async ({ hash }) => W.receipts[hash],
-      getLogs: async ({ fromBlock, toBlock }) => (W.logs[k] || []).filter(l => l.blockNumber >= fromBlock && l.blockNumber <= toBlock),
+      getLogs: async ({ address, fromBlock, toBlock }) => (W.logs[k] || []).filter(l => l.blockNumber >= fromBlock && l.blockNumber <= toBlock && (!address || lc(l.address) === lc(address))),
       getTransaction: async ({ hash }) => ({ from: W.txFrom[hash] || addr(0x01) }),
     },
     wal: key ? { writeContract: async ({ address, functionName: fn, args, value }) => {
@@ -165,4 +165,48 @@ test('lease: a second run does not re-advance a job another run holds; operator-
   const job = await K.get('bjob:' + st.slug, 'json'); job.lease = t + 60000; await K.put('bjob:' + st.slug, JSON.stringify(job));
   const r = await ba.run(env); assert.equal(r[0].busy, true); assert.equal(W.sent.length, 0);
   t += 61000; await runAll(ba, env); assert.equal((await K.get('bjob:' + st.slug, 'json')).step, 'done');
+});
+
+test('direct listing and scan still find a Listed event on a prior factory; new deploys still use the current one', async () => {
+  const prior = addr(0x6a14);
+  const W = world();
+  const cfg = { ...bcfg, chains: { ...bcfg.chains, robinhood: { ...bcfg.chains.robinhood, priorFactories: [prior] } } };
+  const K = mkKV(); const published = [];
+  const ba = makeBridgeAuto({ fetchImpl: async () => ({ json: async () => cfg }), clients: W.mk, onPublish: async (env, job, col) => published.push({ job, col }) });
+  const env = { COLLECTIONS: K, BRIDGE_OPERATOR_PK: W.pk };
+  const nft = addr(0xdd97), escrow = addr(0x33a9), eids = [CH.robinhood.eid, CH.ethereum.eid, CH.base.eid];
+  // escrow lives on the prior factory only — the current factory would return zero
+  W.escrowOf[lc(prior) + ':' + lc(nft)] = escrow;
+  const hash = '0x' + 'cd'.repeat(32);
+  const log = listedLog('robinhood', { id: 2n, nft, owner: addr(0x76ad), escrow, eids });
+  log.address = prior;
+  W.receipts[hash] = { status: 'success', blockNumber: 100n, logs: [log] };
+  const st = await ba.enqueueDirect(env, { chain: 'robinhood', tx: hash });
+  assert.equal(st.known, true); assert.equal(st.state, 'queued');
+  const job = await K.get('bjob:' + st.slug, 'json');
+  assert.equal(job.escrows.robinhood, escrow); assert.equal(job.listingId, 2);
+  await runAll(ba, env);
+  assert.equal((await K.get('bjob:' + st.slug, 'json')).step, 'done');
+  const dm = W.sent.filter(s => s.fn === 'deployMirror');
+  assert.ok(dm.length >= 1);
+  assert.ok(dm.every(s => lc(s.address) === lc(CH[s.chain].f)), 'mirrors deploy on the current factory, not a prior one');
+  const wires = W.sent.filter(s => s.fn === 'wire');
+  assert.ok(wires.every(s => lc(s.address) === lc(CH[s.chain].f)));
+
+  // an event from some other address is still rejected
+  const W2 = world(); const s2 = setup(W2);
+  const { hash: h2 } = listing(W2);
+  W2.receipts[h2].logs[0].address = addr(0xbad);
+  await assert.rejects(s2.ba.enqueueDirect(s2.env, { chain: 'robinhood', tx: h2 }), /no MultiSea Listed event/);
+
+  // scan backstop also picks up a prior-factory Listed log
+  const W3 = world();
+  const ba3 = makeBridgeAuto({ fetchImpl: async () => ({ json: async () => cfg }), clients: W3.mk });
+  const env3 = { COLLECTIONS: mkKV(), BRIDGE_OPERATOR_PK: W3.pk };
+  const log3 = listedLog('robinhood', { id: 2n, nft, owner: addr(0x76ad), escrow, eids });
+  log3.address = prior; log3.blockNumber = 900n; log3.transactionHash = '0x' + 'ab'.repeat(32);
+  W3.logs.robinhood = [{ ...log3, args: { id: 2n, nft, owner: addr(0x76ad), escrow, eids, fee: 5n } }]; W3.txFrom[log3.transactionHash] = addr(0x76ad);
+  W3.escrowOf[lc(prior) + ':' + lc(nft)] = escrow;
+  const out = await ba3.scan(env3);
+  assert.equal(out.robinhood.enqueued.length, 1);
 });
