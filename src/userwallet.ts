@@ -12,7 +12,8 @@ import { ownedNfts, insightOn, walletTransfers, collectionTransfers, type OwnedN
 import { sol, onSol, shortSol, signSolMessage } from './solconnect';
 import { openSolConnect } from './solmenu';
 import { profileWallets, authorizeLink, finishLink, unlinkWallet, MAX_LINKED, type ProfileWallets } from './walletlinks';
-import { imageSrc } from './datauri';
+import { imageSrc, installNftImgFallback } from './datauri';
+installNftImgFallback();
 import { cacheGet, cachePut } from './colcache';
 import { apiFetch } from './apifetch';
 import { mergeListingRows, listSupport, sellBtnState, sellBtnHtml, type ListingRow } from './sellui';
@@ -36,7 +37,8 @@ const nftCard = (n: Nft, me: boolean, acts = '') => {
   const href = itemHref(n);
   const send = me && /^(erc721|erc1155)$/.test(n.standard || '') ? `<button type="button" class="obtn sm" data-send="${esc(nftKey(n))}">Send</button>` : '';
   const pack = /1155/.test(n.standard || '') || (n as any).pack;
-  const inner = `${imageUrl(n.image) ? `<img src="${esc(imageUrl(n.image))}" alt="${esc(n.name || '#' + n.id)}" loading="lazy">` : '<div class="uwmissing">NFT</div>'}<div><b>${esc(n.name || '#' + n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chainName(n.chain))}${pack ? ' · pack' : ''}${n.quantity && n.quantity !== '1' ? ' × ' + esc(n.quantity) : ''}${send}${pack ? ` · <a href="/my-packs">Open</a>` : ''}</div>`;
+  const resolve = n.chain && n.contract && n.id != null ? `${API}/img/nft/${n.chain}/${n.contract}/${n.id}` : '';
+  const inner = `${imageUrl(n.image) ? `<img src="${esc(imageUrl(n.image))}" alt="${esc(n.name || '#' + n.id)}" loading="lazy" data-img="${esc(n.image || '')}" data-img-api="${esc(API)}"${resolve ? ` data-img-resolve="${esc(resolve)}"` : ''} onerror="window.__nftImgFb&&window.__nftImgFb(this)">` : '<div class="uwmissing">NFT</div>'}<div><b>${esc(n.name || '#' + n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chainName(n.chain))}${pack ? ' · pack' : ''}${n.quantity && n.quantity !== '1' ? ' × ' + esc(n.quantity) : ''}${send}${pack ? ` · <a href="/my-packs">Open</a>` : ''}</div>`;
   const body = href ? `<a class="nftc" href="${esc(href)}">${inner}</a>` : `<div class="nftc">${inner}</div>`;
   return acts ? `<div class="nftc-wrap">${body}<div class="nftc-acts">${acts}</div></div>` : body;
 };

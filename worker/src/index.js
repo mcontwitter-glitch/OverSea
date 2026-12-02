@@ -955,6 +955,7 @@ export default {
     // Public marketplace metadata/images (solmeta.js): any origin, no per-minute IP budget (edge-cached, immutable; ME's CDN fetches in bursts). Still counted in FLOOD.
     if (url.pathname.startsWith('/sol/meta/') || url.pathname.startsWith('/sol/img/')) { const r = await solMeta()(req, env, url, ctx); if (r) return r; }
     if (url.pathname.startsWith('/img/ipfs/')) return ipfsImg().handle(req, url, ctx);
+    if (url.pathname.startsWith('/img/nft/')) return listingImages().handle(req, env, url, ctx);
     if (url.pathname.startsWith('/onchain-uri/')) { const r = await handleOnchainUri(req, env, url, { chains: { ...chains, ...(LP.mainnet?.chains || {}) }, kv: env.COLLECTIONS }); if (r) return r; }
     // GitHub Pages has no wildcard SPA rewrite; /embed/mint/<slug> is served here with the site shell (200) so partner iframes load.
     if ((url.hostname === 'multisea.io' || url.hostname === 'www.multisea.io') && url.pathname.startsWith('/embed/') && (req.method === 'GET' || req.method === 'HEAD')) {
