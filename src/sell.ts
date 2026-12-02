@@ -2,6 +2,7 @@
 import { createPublicClient, createWalletClient, custom, http, parseAbi, parseUnits, formatUnits, encodeFunctionData, type Hex } from 'viem';
 import CFG from '../config/collections.json';
 import { API, readClient, wallet, openConnect, overlay, vchain, ensureChain, friendly, esc } from './wallet';
+import { nftNameHtml, nftTitle } from './nftname';
 import { buildListing, orderTypedData, cancelTypedData, splitPrice, EXPIRY, ZERO32, type Fee } from './seaorder';
 import { preflight } from './txgas';
 
@@ -14,7 +15,7 @@ const SEAPORT = parseAbi(['function getCounter(address) view returns (uint256)',
 
 function head(it: SellItem, title: string) {
   const c = chains[it.chain];
-  return overlay(`<div class="bhead"><img src="${esc(it.img)}" alt=""><div><div class="mut">${esc(c.name)} · ${esc(title)}</div><h3>${esc(it.name)}</h3></div></div><div class="bbody"><div class="spin"></div> Loading fees from OpenSea…</div>`);
+  return overlay(`<div class="bhead"><img src="${esc(it.img)}" alt=""><div><div class="mut">${esc(c.name)} · ${esc(title)}</div><h3>${nftNameHtml(it.name, it.id)}</h3></div></div><div class="bbody"><div class="spin"></div> Loading fees from OpenSea…</div>`);
 }
 const closed = (m: HTMLElement) => new Promise<never>((_, rej) => m.addEventListener('click', e => { if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) rej(Object.assign(new Error('closed'), { kind: 'closed' })); }));
 const fmt = (x: bigint) => (+formatUnits(x, 18)).toLocaleString(undefined, { maximumFractionDigits: 6 });
@@ -196,7 +197,7 @@ export async function buyNative(it: SellItem, orderHash: string, onSold: (id: nu
       <button class="bbtn go" ${enough ? '' : 'disabled'}>Confirm purchase</button>`;
     await Promise.race([new Promise<void>((res, rej) => {
       body.querySelector('.go')!.addEventListener('click', () => res());
-      body.querySelector('.cardpay')?.addEventListener('click', () => { m.remove(); import('./cardpay').then(x => x.openCardPay({ chain: it.chain, receiver: me, shortWei: pre.short, title: it.name, img: it.img, restart: () => buyNative(it, orderHash, onSold, onGone) })); rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
+      body.querySelector('.cardpay')?.addEventListener('click', () => { m.remove(); import('./cardpay').then(x => x.openCardPay({ chain: it.chain, receiver: me, shortWei: pre.short, title: nftTitle(it.name, it.id), img: it.img, restart: () => buyNative(it, orderHash, onSold, onGone) })); rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
       body.querySelector('.xpay')?.addEventListener('click', () => { m.remove(); import('./xpay').then(x => x.openXPay({ it, price: value, currency: c.native, tx: { value: value.toString() }, orders: [{ parameters: prm, signature: o.signature }], onSold, restart: () => buyNative(it, orderHash, onSold, onGone) })); rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
     }), closed(m)]);
     body.innerHTML = '<div class="spin"></div> Confirm in your wallet…'; await ensureChain(it.chain);
@@ -205,7 +206,7 @@ export async function buyNative(it: SellItem, orderHash: string, onSold: (id: nu
     const h = await wc.sendTransaction({ account: me, to: o.protocolAddress, value, data, ...(gas ? { gas } : {}) });
     const link = `${c.explorer}/tx/${h}`; body.innerHTML = `<div class="spin"></div> Pending… <a href="${link}" target="_blank" rel="noopener">View on explorer ↗</a>`;
     const rc = await pub.waitForTransactionReceipt({ hash: h, timeout: 180_000 }); if (rc.status !== 'success') throw new Error('Transaction reverted. The listing may have been filled or cancelled.');
-    onSold(it.id); fetch(`${API}/native/filled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chain: it.chain, txHash: h }) }).catch(() => {}); body.innerHTML = `<p class="ok">✓ Purchased! ${esc(it.name)} is yours.</p><a class="bbtn" href="${link}" target="_blank" rel="noopener">View transaction ↗</a>`;
+    onSold(it.id); fetch(`${API}/native/filled`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ chain: it.chain, txHash: h }) }).catch(() => {}); body.innerHTML = `<p class="ok">✓ Purchased! ${esc(nftTitle(it.name, it.id))} is yours.</p><a class="bbtn" href="${link}" target="_blank" rel="noopener">View transaction ↗</a>`;
   } catch (e: any) { if (e?.kind !== 'closed') fail(friendly(e, it?.chain)); }
 }
 

@@ -10,6 +10,7 @@ import CFG from '../config/collections.json';
 import { wallet, onWallet, readClient, ensureChain, vchain, friendly, openConnect, overlay, API } from './wallet';
 import { usdRates, type UsdRates } from './shell';
 import { frame, chains, esc, short, logo } from './gx';
+import { nftNameHtml, nftTitle } from './nftname';
 import { MC3, NATIVE, EID, chainBalances, chainUsd, fmtUsd, rateOf, footTba, footName, parseFootName, type ChainBal, type FwChain } from './footkit';
 import { ISLAND_CHAINS, ISLAND_ADDR, ISLAND_MAX, ISLAND_TOKENS, IMPL_SLOT, islandTba, islandName, parseIslandName, chainIdOf, TB, IW2, IW2_FACTORY_ABI, IW2_WALLET_ABI, islandWallet2 } from './islandkit';
 
@@ -67,7 +68,7 @@ function balRows(b: ChainBal | null, k: FwChain) {
   ISLAND_TOKENS[k].forEach((t, i) => { const v = b?.tokens[i]; if (v) rows.push(`<div class="fwtok"><b>${logo(k)} ${fmt(v, t.decimals)} ${esc(t.symbol)}</b><span class="mut mono">${usd(v, t.decimals, t.px)}</span></div>`); });
   return rows.join('');
 }
-const nftCard = (n: Nft) => `<div class="nftc">${img(n.image) ? `<img src="${esc(img(n.image))}" alt="${esc(n.name || '#' + n.id)}" loading="lazy">` : '<div class="uwmissing">NFT</div>'}<div><b>${esc(n.name || '#' + n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chains[n.chain]?.name || n.chain)}</div></div>`;
+const nftCard = (n: Nft) => `<div class="nftc">${img(n.image) ? `<img src="${esc(img(n.image))}" alt="${esc(nftTitle(n.name, n.id))}" loading="lazy">` : '<div class="uwmissing">NFT</div>'}<div><b>${nftNameHtml(n.name, n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chains[n.chain]?.name || n.chain)}</div></div>`;
 
 function legacyHtml() {
   const here = liveCh(); const me = isOwner();
@@ -76,7 +77,7 @@ function legacyHtml() {
   return `<section class="fwcard fwsec"><div class="sechd"><h3>Legacy wallets</h3></div>
     <p class="mut small">Before the one-address wallet, each chain had its own ERC-6551 wallet for this Island. These still hold something; they keep working and nothing is lost. Move the contents to the new address when you like. This list disappears once they're empty.</p>
     ${show.map(c => { const l = c.leg; const n = l.nfts?.length || 0; return `<div class="fwch" style="margin-top:8px"><div class="chh"><span class="chn">${logo(c.k)}${esc(chains[c.k].name)}</span><span class="chv">${fmtUsd(l.usd)}</span></div>
-      <div class="mut small mono"><a href="${chains[c.k].explorer}/address/${l.tba}" target="_blank" rel="noopener">${short(l.tba)} ↗</a></div>${balRows(l.bal, c.k)}${n ? `<div class="fwtok"><b>${n} NFT${n > 1 ? 's' : ''}</b><span class="mut small">${esc((l.nfts || []).slice(0, 3).map(x => x.name || '#' + x.id).join(', '))}${n > 3 ? '…' : ''}</span></div>` : ''}
+      <div class="mut small mono"><a href="${chains[c.k].explorer}/address/${l.tba}" target="_blank" rel="noopener">${short(l.tba)} ↗</a></div>${balRows(l.bal, c.k)}${n ? `<div class="fwtok"><b>${n} NFT${n > 1 ? 's' : ''}</b><span class="mut small">${esc((l.nfts || []).slice(0, 3).map(x => nftTitle(x.name, x.id)).join(', '))}${n > 3 ? '…' : ''}</span></div>` : ''}
       <div class="fwchs">${here?.k === c.k ? (me ? `<button class="obtn sm" data-iw="move" data-k="${c.k}">Move to new wallet</button>` : `<i>Only the holder of ${esc(islandName(id))} can move these</i>`) : `<i>To move these, bridge ${esc(islandName(id))} to ${esc(chains[c.k].name)} first (the old wallet only obeys the holder on ${esc(chains[c.k].name)}).</i>`}</div></div>`; }).join('')}</section>`;
 }
 
@@ -112,7 +113,7 @@ function assets(): Asset[] {
     if (c.bal?.native) out.push({ key: `${c.k}|n`, k: c.k, kind: 'native', label: NATIVE[c.k].symbol, bal: c.bal.native, decimals: 18 });
     ISLAND_TOKENS[c.k].forEach((t, i) => { const v = c.bal?.tokens[i]; if (v) out.push({ key: `${c.k}|${t.address}`, k: c.k, kind: 'erc20', label: t.symbol, bal: v, decimals: t.decimals, token: t.address }); });
   }
-  (S.nfts || []).forEach(n => out.push({ key: `${n.chain}|${n.contract}|${n.id}`, k: n.chain as FwChain, kind: 'nft', label: n.name || `#${n.id}`, bal: 1n, decimals: 0, nft: n }));
+  (S.nfts || []).forEach(n => out.push({ key: `${n.chain}|${n.contract}|${n.id}`, k: n.chain as FwChain, kind: 'nft', label: nftTitle(n.name, n.id), bal: 1n, decimals: 0, nft: n }));
   return out;
 }
 function resolveRecipient(s: string): { address: Hex; label: string | null } | null {

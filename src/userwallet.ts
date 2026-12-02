@@ -4,6 +4,7 @@ import { normalize } from 'viem/ens';
 import { renderSVG } from 'uqr';
 import { wallet, onWallet, readClient, ensureChain, vchain, friendly, openConnect, openKeyExport, API } from './wallet';
 import { chains, esc, short, logo } from './gx';
+import { nftNameHtml, nftTitle } from './nftname';
 import { loadProfile, profileAvatar, profileName } from './names';
 import { FW_CHAINS, chainBalances, chainUsd, NATIVE, TOKENS, fmtUsd, rateOf, parseFootName, footTba, type ChainBal, type FwChain } from './footkit';
 import { usdRates, type UsdRates } from './shell';
@@ -38,7 +39,7 @@ const nftCard = (n: Nft, me: boolean, acts = '') => {
   const send = me && /^(erc721|erc1155)$/.test(n.standard || '') ? `<button type="button" class="obtn sm" data-send="${esc(nftKey(n))}">Send</button>` : '';
   const pack = /1155/.test(n.standard || '') || (n as any).pack;
   const resolve = n.chain && n.contract && n.id != null ? `${API}/img/nft/${n.chain}/${n.contract}/${n.id}` : '';
-  const inner = `${imageUrl(n.image) ? `<img src="${esc(imageUrl(n.image))}" alt="${esc(n.name || '#' + n.id)}" loading="lazy" data-img="${esc(n.image || '')}" data-img-api="${esc(API)}"${resolve ? ` data-img-resolve="${esc(resolve)}"` : ''} onerror="window.__nftImgFb&&window.__nftImgFb(this)">` : '<div class="uwmissing">NFT</div>'}<div><b>${esc(n.name || '#' + n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chainName(n.chain))}${pack ? ' · pack' : ''}${n.quantity && n.quantity !== '1' ? ' × ' + esc(n.quantity) : ''}${send}${pack ? ` · <a href="/my-packs">Open</a>` : ''}</div>`;
+  const inner = `${imageUrl(n.image) ? `<img src="${esc(imageUrl(n.image))}" alt="${esc(nftTitle(n.name, n.id))}" loading="lazy" data-img="${esc(n.image || '')}" data-img-api="${esc(API)}"${resolve ? ` data-img-resolve="${esc(resolve)}"` : ''} onerror="window.__nftImgFb&&window.__nftImgFb(this)">` : '<div class="uwmissing">NFT</div>'}<div><b>${nftNameHtml(n.name, n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chainName(n.chain))}${pack ? ' · pack' : ''}${n.quantity && n.quantity !== '1' ? ' × ' + esc(n.quantity) : ''}${send}${pack ? ` · <a href="/my-packs">Open</a>` : ''}</div>`;
   const body = href ? `<a class="nftc" href="${esc(href)}">${inner}</a>` : `<div class="nftc">${inner}</div>`;
   return acts ? `<div class="nftc-wrap">${body}<div class="nftc-acts">${acts}</div></div>` : body;
 };
@@ -145,7 +146,7 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
       if (c.bal.native) out.push({ key: c.k + '|native', k: c.k, kind: 'native', label: chains[c.k].native, bal: c.bal.native, decimals: 18 });
       (TOKENS[c.k as FwChain] || []).forEach((t, i) => { const b = c.bal.tokens[i]; if (b) out.push({ key: c.k + '|' + t.address, k: c.k, kind: 'erc20', label: t.symbol, bal: b, decimals: t.decimals, token: t.address }); });
     });
-    (S.nfts || []).filter(n => (!n.wallet || n.wallet === me0) && chains[n.chain] && /^(erc721|erc1155)$/.test(n.standard || '')).forEach(n => out.push({ key: nftKey(n), k: n.chain, kind: 'nft', label: n.name || '#' + n.id, bal: BigInt(n.quantity || '1'), decimals: 0, nft: n }));
+    (S.nfts || []).filter(n => (!n.wallet || n.wallet === me0) && chains[n.chain] && /^(erc721|erc1155)$/.test(n.standard || '')).forEach(n => out.push({ key: nftKey(n), k: n.chain, kind: 'nft', label: nftTitle(n.name, n.id), bal: BigInt(n.quantity || '1'), decimals: 0, nft: n }));
     return out;
   };
   const wkey = (n: Nft) => (n.wallet || '') + '|' + nftKey(n);
@@ -398,7 +399,7 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
       const list = assets(), tokens = list.filter(a => a.kind !== 'nft' && a.bal > 0n);
       // Same NFT collection as the profile, including any unsupported transfer standards (shown but disabled).
       const nfts = S.nfts || [];
-      body.innerHTML = `<div class="uwsend-content"><h2>Tokens</h2><div class="uwsend-tokens">${tokens.map(a => `<button class="uwsend-token" data-pick="${esc(a.key)}">${icon(a)}<span class="uwsend-label"><b>${esc(a.label)}</b><small>${esc(chains[a.k].name)}</small></span><span class="uwsend-value"><b>${fmt(a.bal, a.decimals)}</b><small>${fmtUsd(assetUsd(a))}</small></span><span class="uwsend-chevron">›</span></button>`).join('') || '<p class="mut">No token balances.</p>'}</div><h2 class="uwsend-nfttitle">NFTs</h2><div class="uwsend-nfts">${nfts.map(n => `<button class="uwsend-nft" data-pick="${esc(nftKey(n))}" ${list.some(a => a.key === nftKey(n)) ? '' : 'disabled title="Transfer standard unavailable"'}><span class="uwsend-art">${imageUrl(n.image) ? `<img src="${esc(imageUrl(n.image))}" alt="" loading="lazy">` : '<span class="uwmissing">NFT</span>'}${logo(n.chain, 'uwsend-badge')}</span><b>${esc(n.name || '#' + n.id)}</b><small>${esc(chains[n.chain]?.name || n.chain)}</small></button>`).join('')}</div>${!nfts.length ? '<p class="mut">No NFTs found.</p>' : ''}${S.note ? `<p class="uwsend-note">${esc(S.note)}</p>` : ''}</div>`;
+      body.innerHTML = `<div class="uwsend-content"><h2>Tokens</h2><div class="uwsend-tokens">${tokens.map(a => `<button class="uwsend-token" data-pick="${esc(a.key)}">${icon(a)}<span class="uwsend-label"><b>${esc(a.label)}</b><small>${esc(chains[a.k].name)}</small></span><span class="uwsend-value"><b>${fmt(a.bal, a.decimals)}</b><small>${fmtUsd(assetUsd(a))}</small></span><span class="uwsend-chevron">›</span></button>`).join('') || '<p class="mut">No token balances.</p>'}</div><h2 class="uwsend-nfttitle">NFTs</h2><div class="uwsend-nfts">${nfts.map(n => `<button class="uwsend-nft" data-pick="${esc(nftKey(n))}" ${list.some(a => a.key === nftKey(n)) ? '' : 'disabled title="Transfer standard unavailable"'}><span class="uwsend-art">${imageUrl(n.image) ? `<img src="${esc(imageUrl(n.image))}" alt="" loading="lazy">` : '<span class="uwmissing">NFT</span>'}${logo(n.chain, 'uwsend-badge')}</span><b>${nftNameHtml(n.name, n.id)}</b><small>${esc(chains[n.chain]?.name || n.chain)}</small></button>`).join('')}</div>${!nfts.length ? '<p class="mut">No NFTs found.</p>' : ''}${S.note ? `<p class="uwsend-note">${esc(S.note)}</p>` : ''}</div>`;
       body.scrollTop = 0;
       body.querySelectorAll<HTMLButtonElement>('[data-pick]').forEach(b => b.addEventListener('click', () => { const a = list.find(a => a.key === b.dataset.pick); if (a) showStep(a); }));
       back.focus();

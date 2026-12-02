@@ -7,6 +7,7 @@ import './style.css';
 import CFG from '../config/collections.json';
 import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient } from './wallet';
 import { navHtml, bindNav, media , usdRates, type UsdRates, mcapFromFloor, mcapStatHtml, priceInEth, usdTitle } from './shell';
+import { nftNameHtml, nftTitle } from './nftname';
 import { anyOffersLive, loadOffers, offerStatHtml, bestOfferOn, myOpenOffers, openMakeOffer, openAccept, openCancel, offerUsd, type OffersPayload, type Offer } from './offers';
 import { openEdit, linksHtml } from './edit';
 import { openFounder, isFounder, founderBtn } from './founder';
@@ -54,7 +55,7 @@ const img = (p: string) => `<img loading="lazy" decoding="async" src="${gw[0]}${
 // Local WebP thumbnails served by the site (scripts/thumbs.mjs). Falls back to IPFS if a thumb is missing.
 const BASE = import.meta.env.BASE_URL;
 const thumbUrl = (id: number, tier: 's' | 'm' = 's') => `${BASE}img/${COL.slug}/${tier}/${id}.webp`;
-const thumb = (it: Item, eager = false, size = 384) => `<img src="${thumbUrl(it.id)}" width="${size}" height="${size}" alt="${esc(it.name)}" decoding="async" ${eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} data-p="${it.image}" data-g="-1" onerror="window.__imgFallback(this)">`;
+const thumb = (it: Item, eager = false, size = 384) => `<img src="${thumbUrl(it.id)}" width="${size}" height="${size}" alt="${esc(nftTitle(it.name, it.id))}" decoding="async" ${eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} data-p="${it.image}" data-g="-1" onerror="window.__imgFallback(this)">`;
 (window as any).__imgFallback = (el: HTMLImageElement) => { const g = +el.dataset.g! + 1; if (g === 0 && el.dataset.hi) { el.removeAttribute('data-hi'); } if (g < gw.length) { el.dataset.g = String(g); el.src = gw[g] + el.dataset.p; } else el.classList.add('broken'); };
 const ago = (ts: number | null) => { if (!ts) return '-'; const s = Date.now() / 1000 - ts; return s < 3600 ? `${Math.max(1, Math.floor(s / 60))}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
 const osUrl = (chain: string, id: number) => { const dep = COL.deployments.find(d => d.chain === chain); const s = chains[chain]?.openseaSlug; return dep && s ? `https://opensea.io/item/${s}/${dep.address.toLowerCase()}/${id}` : null; };
@@ -456,15 +457,15 @@ function card(it: Item, idx = 99) {
   if (isOrd(it.id)) return ordCard(it);
   const loc = owners[it.id]; const l = listMap.get(it.id); const ob = onBtc.get(it.id);
   return `<div class="card" data-id="${it.id}"><div class="ci" style="background:${it.color || '#1a1a1a'}">${thumb(it, idx < 10)}${ob && !loc ? `<span class="badge btcb" title="On Bitcoin: locked in the Abstract vault, inscribed as ${esc(ob.iid)}">${logo('bitcoin')}</span>` : loc ? `<span class="badge">${logo(loc.chain)}</span>` : `<span class="badge none" title="Not located on any chain (unminted or in vault)">?</span>`}${ob ? '<span class="onbtc">On Bitcoin</span>' : ''}<span class="rank" title="Rarity rank (statistical, out of 4404)">Rank ${it.rank}</span>${fwBadgeFor(it.id)}${iwBadgeFor(it.id)}</div>
-   <div class="cb"><div class="cn">${esc(it.name)}</div><div class="cp">${l ? `<b>${fmt(l.price)} ${esc(l.currency)}</b>${usd(l)}${srcBadge(l)}` : sold.has(it.id) ? '<span class="ok">Sold to you</span>' : pricePending()}</div>${buyBtn(it.id)}</div></div>`;
+   <div class="cb"><div class="cn">${nftNameHtml(it.name, it.id)}</div><div class="cp">${l ? `<b>${fmt(l.price)} ${esc(l.currency)}</b>${usd(l)}${srcBadge(l)}` : sold.has(it.id) ? '<span class="ok">Sold to you</span>' : pricePending()}</div>${buyBtn(it.id)}</div></div>`;
 }
 
 function ordCard(it: Item) {
   const o = ordById.get(it.id)!; const l = listMap.get(it.id); const sats = o.priceSats;
-  if (o.tokenId) return `<div class="card ordc bridged" data-ord="${it.id}"><a class="ci" href="${ordHref(it.id)}">${ordKit!.ordFrame(o.iid, thumbUrl(+o.tokenId), esc(it.name))}<span class="badge btcb" title="Bitcoin Ordinal">${logo('bitcoin')}</span><span class="rank">Ordinal</span></a>
-   <div class="cb"><div class="cn">${esc(it.name)}</div><div class="own mut small" title="${esc(o.owner)}">Owner <a class="mono" href="https://ordinals.com/address/${esc(o.owner)}" target="_blank" rel="noopener">${esc(short(o.owner))}</a></div><div class="cp">${l && sats ? `<b>${ordKit!.D.fmtBtc(sats)}</b>${usd(l)}${srcBadge(l)}` : pricePending()}</div><a class="buy ghost" href="https://ordinals.com/inscription/${esc(o.iid)}" target="_blank" rel="noopener">ordinals.com ↗</a></div></div>`;
-  return `<a class="card ordc" data-ord="${it.id}" href="${ordHref(it.id)}"><div class="ci">${ordKit!.ordThumb(o.iid, esc(it.name))}<span class="badge btcb" title="Bitcoin Ordinals${ORD?.demo ? ' (DEMO)' : ''}">${logo('bitcoin')}</span>${ORD?.demo ? '<span class="rank demo">DEMO</span>' : o.num ? `<span class="rank">#${o.num.toLocaleString()}</span>` : ''}</div>
-   <div class="cb"><div class="cn">${esc(it.name)}</div><div class="cp">${l && sats ? `<b>${ordKit!.D.fmtBtc(sats)}</b>${usd(l)}${srcBadge(l)}` : pricePending()}</div><span class="buy ${l ? '' : 'ghost'}">${l ? 'Buy with BTC' : 'View / List'}</span></div></a>`;
+  if (o.tokenId) return `<div class="card ordc bridged" data-ord="${it.id}"><a class="ci" href="${ordHref(it.id)}">${ordKit!.ordFrame(o.iid, thumbUrl(+o.tokenId), esc(nftTitle(it.name, it.id)))}<span class="badge btcb" title="Bitcoin Ordinal">${logo('bitcoin')}</span><span class="rank">Ordinal</span></a>
+   <div class="cb"><div class="cn">${nftNameHtml(it.name, it.id)}</div><div class="own mut small" title="${esc(o.owner)}">Owner <a class="mono" href="https://ordinals.com/address/${esc(o.owner)}" target="_blank" rel="noopener">${esc(short(o.owner))}</a></div><div class="cp">${l && sats ? `<b>${ordKit!.D.fmtBtc(sats)}</b>${usd(l)}${srcBadge(l)}` : pricePending()}</div><a class="buy ghost" href="https://ordinals.com/inscription/${esc(o.iid)}" target="_blank" rel="noopener">ordinals.com ↗</a></div></div>`;
+  return `<a class="card ordc" data-ord="${it.id}" href="${ordHref(it.id)}"><div class="ci">${ordKit!.ordThumb(o.iid, esc(nftTitle(it.name, it.id)))}<span class="badge btcb" title="Bitcoin Ordinals${ORD?.demo ? ' (DEMO)' : ''}">${logo('bitcoin')}</span>${ORD?.demo ? '<span class="rank demo">DEMO</span>' : o.num ? `<span class="rank">#${o.num.toLocaleString()}</span>` : ''}</div>
+   <div class="cb"><div class="cn">${nftNameHtml(it.name, it.id)}</div><div class="cp">${l && sats ? `<b>${ordKit!.D.fmtBtc(sats)}</b>${usd(l)}${srcBadge(l)}` : pricePending()}</div><span class="buy ${l ? '' : 'ghost'}">${l ? 'Buy with BTC' : 'View / List'}</span></div></a>`;
 }
 function itemsView() {
   const arr = filtered();
@@ -492,7 +493,7 @@ function activityView() {
   return `<div class="act"><div class="acth"><span>Event</span><span>Item</span><span>Price</span><span>From</span><span>To</span><span>Time</span></div>
    ${activityMore ? '<div class="actmore">Loading more chains…</div>' : ''}
    ${rows.slice(0, 200).map(a => { const it = byId.get(a.id); const u = txUrl(a.chain, a.tx), u2 = a.tx2 && a.chain2 ? txUrl(a.chain2, a.tx2) : ''; return `<div class="actr"><span class="ev">${logo(a.chain)}<b class="t-${a.type}">${label(a)}</b>${route(a)}</span>
-     <span class="ai" data-id="${a.id}">${it ? (isOrd(it.id) ? ordKit!.ordThumb(ordById.get(it.id)!.iid, '').replace('<img', '<img width="40" height="40"') : thumb(it, false, 40)) : ''}<span>${esc(it?.name || '#' + a.id)}</span></span>
+     <span class="ai" data-id="${a.id}">${it ? (isOrd(it.id) ? ordKit!.ordThumb(ordById.get(it.id)!.iid, '').replace('<img', '<img width="40" height="40"') : thumb(it, false, 40)) : ''}<span>${nftNameHtml(it?.name, a.id)}</span></span>
      <span>${a.type === 'sale' && a.price != null ? `${fmt(a.price)} ${esc(String(a.currency || '').startsWith('0x') ? short(a.currency) : a.currency)}` : '-'}</span><span>${addrLink(a.from)}</span><span>${addrLink(a.to)}</span>
      <span>${u ? `<a href="${u}" target="_blank" rel="noopener" title="${cn(a.chain)} transaction">${ago(a.ts)} ↗</a>` : ago(a.ts)}${u2 ? ` <a class="small mut" href="${u2}" target="_blank" rel="noopener" title="${cn(a.chain2!)} transaction">${cn(a.chain2!)} ↗</a>` : ''}</span></div>`; }).join('') || `<div class="empty">${activityState === 'loading' ? 'Loading on-chain activity…' : activityState === 'error' ? "Couldn't load activity. Try again in a minute." : 'No activity found'}</div>`}</div>`;
 }
@@ -525,8 +526,8 @@ function modal(id: number) {
   const T = traits.traits as Record<string, { value: string; count: number; pct: number }[]>;
   const osLinks = deployedChains.filter(c => chains[c].openseaSlug).map(c => `<a class="osl ${loc?.chain === c ? 'cur' : ''}" href="${osUrl(c, id)}" target="_blank" rel="noopener">${logo(c)} ${chains[c].name}</a>`).join('');
   const m = document.createElement('div'); m.className = 'modal';
-  m.innerHTML = `<div class="mbox"><button class="x mx">✕</button><div class="mimg" style="background:${it.color}"><img src="${thumbUrl(id)}" width="768" height="768" alt="" class="lo"><img src="${thumbUrl(id, 'm')}" width="768" height="768" alt="${esc(it.name)}" class="hi" onload="this.classList.add('in')" onerror="this.onerror=null;this.src='${gw[0]}${it.image}'"></div><div class="minfo">
-    <div class="mcol">${esc(COL.name)}</div><h2>${esc(it.name)}</h2>${shareBtns(COL.slug, it.name, id)}
+  m.innerHTML = `<div class="mbox"><button class="x mx">✕</button><div class="mimg" style="background:${it.color}"><img src="${thumbUrl(id)}" width="768" height="768" alt="" class="lo"><img src="${thumbUrl(id, 'm')}" width="768" height="768" alt="${esc(nftTitle(it.name, it.id))}" class="hi" onload="this.classList.add('in')" onerror="this.onerror=null;this.src='${gw[0]}${it.image}'"></div><div class="minfo">
+    <div class="mcol">${esc(COL.name)}</div><h2>${nftNameHtml(it.name, id)}</h2>${shareBtns(COL.slug, nftTitle(it.name, id), id)}
     ${mrowHtml(id)}
     ${FW_ON ? `<div class="fwmrow"><a class="obtn sm fwwbtn" href="/w/${id}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg> Wallet</a><span class="fwmval" data-fwm="${id}"><span class="fwbadge">Wallet: …</span></span><span class="mut small">Tokens and NFTs inside this foot, on 5 chains</span></div>` : ''}
     ${IW_ON ? (() => { const k = (loc && (ISLAND_CHAINS as readonly string[]).includes(loc.chain) ? loc.chain : 'base') as FwChain; return `<div class="fwmrow"><a class="obtn sm fwwbtn" href="${islandWalletUrl(id, k)}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg> Wallet</a><span class="fwmval"><span class="fwbadge mono">${iwLiveCached() ? short(islandWallet2(id)) : `${logo(k)} ${short(islandTba(k, id))}`}</span></span><span class="mut small">${iwLiveCached() ? 'Token wallet. One address on Base, Ethereum, ApeChain, BNB and Robinhood.' : 'Token wallet (ERC-6551). Each chain has its own address.'}</span></div>`; })() : ''}

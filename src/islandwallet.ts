@@ -8,6 +8,7 @@ import CFG from '../config/collections.json';
 import { wallet, onWallet, readClient, ensureChain, vchain, friendly, openConnect, overlay, API } from './wallet';
 import { usdRates, type UsdRates } from './shell';
 import { frame, chains, esc, short, logo } from './gx';
+import { nftNameHtml, nftTitle } from './nftname';
 import { MC3, NATIVE, chainBalances, chainUsd, fmtUsd, rateOf, footTba, footName, parseFootName, type ChainBal, type FwChain } from './footkit';
 import { ISLAND_CHAINS, ISLAND_ADDR, ISLAND_MAX, ISLAND_TOKENS, IMPL_SLOT, islandTba, islandName, islandWalletUrl, parseIslandName, chainIdOf, TB } from './islandkit';
 
@@ -84,7 +85,7 @@ function draw() {
     <div class="fwright"><section class="fwcard fwtotal"><h3>Total value</h3><div class="v silver">${S.cs.some(x => x.bal) ? fmtUsd(total) : '…'}</div><div class="mut small">5 chains, one address each · coins and tokens priced live · NFTs not priced</div></section>
     <section class="fwcard fwsec"><div class="sechd"><h3>Balances by chain</h3></div><div class="fwgrid">${S.cs.map(x => `<div class="fwch ${x === here ? 'here' : ''}" data-chain="${x.k}"><div class="chh"><span class="chn">${logo(x.k)}${esc(chains[x.k].name)}</span><span class="chv">${x.bal ? fmtUsd(x.usd) : '…'}</span></div><div class="mut small mono">${short(x.tba)}</div>${balRows(x) || `<div class="mut small">${!x.bal ? 'Loading…' : !x.bal.ok ? 'Couldn’t read this chain' : 'Empty'}</div>`}<div class="fwchs">${x === here ? '<i class="g">Island here · can send</i>' : x.escrow ? '<i>Receive-only</i>' : ''}</div></div>`).join('')}</div></section>
     <section class="fwcard fwsec"><div class="sechd"><h3>NFTs${S.nfts ? ' · ' + S.nfts.length : ''}</h3><button class="fwrbtn" data-iw="refresh" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Checking…' : 'Refresh'}</button></div>
-    ${S.nfts?.length ? `<div class="fwnftg">${S.nfts.map(n => `<div class="nftc">${img(n.image) ? `<img src="${esc(img(n.image))}" alt="${esc(n.name || '#' + n.id)}" loading="lazy">` : '<div class="uwmissing">NFT</div>'}<div><b>${esc(n.name || '#' + n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chains[n.chain]?.name || n.chain)}</div></div>`).join('')}</div>` : `<p class="mut small">${S.nfts == null ? 'Loading NFTs…' : 'No NFTs found.'}</p>`}
+    ${S.nfts?.length ? `<div class="fwnftg">${S.nfts.map(n => `<div class="nftc">${img(n.image) ? `<img src="${esc(img(n.image))}" alt="${esc(nftTitle(n.name, n.id))}" loading="lazy">` : '<div class="uwmissing">NFT</div>'}<div><b>${nftNameHtml(n.name, n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chains[n.chain]?.name || n.chain)}</div></div>`).join('')}</div>` : `<p class="mut small">${S.nfts == null ? 'Loading NFTs…' : 'No NFTs found.'}</p>`}
     ${S.note ? `<p class="mut small">${esc(S.note)}</p>` : ''}</section></div></div>`;
 }
 
@@ -94,7 +95,7 @@ function assets(c: Ch): Asset[] {
   const out: Asset[] = [];
   if (c.bal?.native) out.push({ key: 'n', kind: 'native', label: NATIVE[c.k].symbol, bal: c.bal.native, decimals: 18 });
   ISLAND_TOKENS[c.k].forEach((t, i) => { const v = c.bal?.tokens[i]; if (v) out.push({ key: t.address, kind: 'erc20', label: t.symbol, bal: v, decimals: t.decimals, token: t.address }); });
-  (S.nfts || []).filter(n => n.chain === c.k).forEach(n => out.push({ key: `${n.contract}|${n.id}`, kind: 'nft', label: n.name || `#${n.id}`, bal: 1n, decimals: 0, nft: n }));
+  (S.nfts || []).filter(n => n.chain === c.k).forEach(n => out.push({ key: `${n.contract}|${n.id}`, kind: 'nft', label: nftTitle(n.name, n.id), bal: 1n, decimals: 0, nft: n }));
   return out;
 }
 /** Recipient: 0x address, "LIL FOOT #n" / "footN.multisea" (that foot's wallet) or "Island #n" (that Island's wallet on chain k). */

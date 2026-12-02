@@ -11,6 +11,7 @@ import CFG from '../config/collections.json';
 import { wallet, overlay, ensureChain, readClient, vchain, friendly, openConnect } from './wallet';
 import { usdRates } from './shell';
 import { chains, esc, logo, usdTxt, clearCart, reportFill, closed, sleep, type CartItem } from './gx';
+import { nftNameHtml, nftTitle } from './nftname';
 import { prepare, checkout as classicCheckout, type Prep } from './cart';
 import { fulfillAvailableCalldata, fulfillCalldata } from './seaorder';
 import { RELAY, ZERO, FLAT_FEE_USD, relayQuote, advancedFulfillCalldata, oneStepOk } from './xpaycore';
@@ -119,7 +120,7 @@ export async function buildPlan(items: CartItem[], src: Src, status: (s: string)
     const restN = p.native.filter(x => !one.includes(x));
     const restCalls: Leg['restCalls'] = [];
     if (restN.length) { const orders = restN.map(x => ({ parameters: x.order.parameters, signature: x.order.signature })); const c = orders.length === 1 ? { data: fulfillCalldata(orders[0].parameters, orders[0].signature), value: BigInt(restN[0].order.priceWei || orders[0].parameters.consideration.reduce((s: bigint, x: any) => s + BigInt(x.startAmount), 0n)) } : fulfillAvailableCalldata(orders); restCalls.push({ keys: restN.map(x => x.item.key), label: `${restN.length} MultiSea`, call: { to: restN[0].order.protocolAddress, data: c.data as Hex, value: c.value } }); }
-    p.os.forEach(o => restCalls.push({ keys: [o.item.key], label: o.item.name + ' (OpenSea)', call: { to: o.tx.to, data: o.data, value: o.value } }));
+    p.os.forEach(o => restCalls.push({ keys: [o.item.key], label: nftTitle(o.item.name, o.item.id) + ' (OpenSea)', call: { to: o.tx.to, data: o.data, value: o.value } }));
     const oneCalls = one.map(x => advancedFulfillCalldata({ parameters: x.order.parameters, signature: x.order.signature }, me));
     const oneVal = oneCalls.reduce((s, c) => s + c.value, 0n); const restVal = restCalls.reduce((s, c) => s + c.call.value, 0n);
     const pub = readClient(k); const gp = await pub.getGasPrice().catch(() => 0n);
@@ -159,7 +160,7 @@ export function planHtml(p: Plan) {
   const s = p.src; const per = p.legs;
   return `${p.gone.length ? `<p class="err small">${p.gone.length} item(s) are no longer available and were left out: ${p.gone.map(g => esc(g.name)).join(', ')}.</p>` : ''}
     <div class="xlegs">${per.map(l => { const [cls, txt] = legMode(l); return `<div class="xleg"><div class="xlh">${logo(l.chain)} <b>${esc(chains[l.chain].name)}</b> <span class="mut small">${l.items.length} item(s)</span><i class="xm ${cls}">${txt}</i></div>
-      <div class="xli">${l.items.map(i => `<span title="${esc(i.name)}">${i.img ? `<img src="${esc(i.img)}" alt="">` : ''}${esc(i.name)}</span>`).join('')}</div>
+      <div class="xli">${l.items.map(i => `<span title="${esc(nftTitle(i.name, i.id))}">${i.img ? `<img src="${esc(i.img)}" alt="">` : ''}${nftNameHtml(i.name, i.id)}</span>`).join('')}</div>
       <div class="xlp mut small" data-prog="${l.chain}">${usdTxt(l.itemsUsd)} · ${fmtU(l.oneVal + l.restVal, 18)} ${esc(chains[l.chain].native)}</div></div>`; }).join('')}</div>
     <div class="kv bkv">
       <span>NFT subtotal</span><b>${usdTxt(p.subtotalUsd)}</b>

@@ -2,6 +2,7 @@
 import { createPublicClient, createWalletClient, custom, http, formatUnits, parseAbi, type Hex } from 'viem';
 import CFG from '../config/collections.json';
 import { wallet, readClient, overlay, vchain, ensureChain, friendly, esc } from './wallet';
+import { nftNameHtml, nftTitle } from './nftname';
 import { usdRates } from './shell';
 import { RELAY, advancedFulfillCalldata, oneStepOk, quoteWithFlatFee, summarize } from './xpaycore';
 import { gasUnits } from './txgas';
@@ -16,7 +17,7 @@ const closed = (m: HTMLElement) => new Promise<never>((_, rej) => m.addEventList
 
 export async function openXPay(ctx: XPayCtx) {
   const { it } = ctx; const dest = chains[it.chain]; const me = wallet.address as Hex;
-  const m = overlay(`<div class="bhead"><img src="${esc(it.img)}" alt=""><div><div class="mut">${esc(dest.name)} · Pay from another chain</div><h3>${esc(it.name)}</h3></div></div><div class="bbody"><div class="spin"></div> Checking your balances on other chains…</div>`);
+  const m = overlay(`<div class="bhead"><img src="${esc(it.img)}" alt=""><div><div class="mut">${esc(dest.name)} · Pay from another chain</div><h3>${nftNameHtml(it.name, it.id)}</h3></div></div><div class="bbody"><div class="spin"></div> Checking your balances on other chains…</div>`);
   const body = m.querySelector('.bbody') as HTMLElement;
   const fail = (msg: string, extra = '') => { body.innerHTML = `<p class="err">${esc(msg)}</p>${extra}<button class="bbtn ghost mx2">Close</button>`; body.querySelector('.mx2')!.addEventListener('click', () => m.remove()); };
   try {
@@ -99,7 +100,7 @@ export async function openXPay(ctx: XPayCtx) {
       const owner = await destPub.readContract({ address: it.contract as Hex, abi: parseAbi(['function ownerOf(uint256) view returns (address)']), functionName: 'ownerOf', args: [BigInt(it.id)] }).catch(() => null);
       if (owner && owner.toLowerCase() !== me.toLowerCase()) throw Object.assign(new Error('Relay finished, but the NFT is not in your wallet yet. Check the Relay status.'), { kind: 'stale', track });
       ctx.onSold(it.id);
-      body.innerHTML = `<p class="ok">✓ Purchased with ${esc(src.native)} from ${esc(src.name)}! ${esc(it.name)} is yours.</p>${track}`;
+      body.innerHTML = `<p class="ok">✓ Purchased with ${esc(src.native)} from ${esc(src.name)}! ${esc(nftTitle(it.name, it.id))} is yours.</p>${track}`;
     } else {
       body.innerHTML = `<p class="ok">✓ Funds arrived on ${esc(dest.name)}. Continuing to the purchase…</p>`;
       await sleep(1200); m.remove(); ctx.restart();

@@ -6,6 +6,7 @@ import { renderSVG } from 'uqr';
 import { wallet, onWallet, readClient, bulkClient, ensureChain, vchain, friendly, openConnect, overlay, API } from './wallet';
 import { usdRates, type UsdRates } from './shell';
 import { frame, chains, esc, short, logo } from './gx';
+import { nftNameHtml, nftTitle } from './nftname';
 import { FW, FW_CHAINS, EID, chainOfEid, FOOT_ADDR, FOOT_SUPPLY, ABSTRACT_VAULT, footTba, footName, footEns, parseFootName, NATIVE, TOKENS, chainBalances, chainUsd, rateOf, fmtUsd, MC3, type FwChain, type ChainBal } from './footkit';
 
 const HUB = parseAbi([
@@ -193,7 +194,7 @@ function render() {
       <div class="fwgrid">${S.cs.length ? S.cs.map(c => `<div class="fwch ${f?.k === c.k ? 'here' : ''}"><div class="chh"><span class="chn">${logo(c.k)}${esc(chains[c.k].name)}</span><span class="chv">${c.usd == null ? '-' : fmtUsd(c.usd)}</span></div>${tokLines(c)}<div class="fwchs">${f?.k === c.k ? '<i class="g">Active here</i>' : ''}<i>${c.deployed == null ? '?' : c.deployed ? 'Account deployed' : 'Counterfactual'}</i></div></div>`).join('') : FW_CHAINS.map(k => `<div class="fwch sk"><div class="chh"><span class="chn">${logo(k)}${esc(chains[k].name)}</span><span class="chv">…</span></div></div>`).join('')}</div></section>
     <div class="fwbot">
       <section class="fwcard fwsec"><div class="sechd"><h3>NFTs inside the foot${nfts.length ? ` <span class="mut small">${nfts.length}</span>` : ''}</h3><span class="fwrf"><span class="mut small" title="NFT list re-checks every 30 s for 10 min while this tab is open">${busy ? 'Checking…' : S.nftAt ? `Updated ${esc(new Date(S.nftAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }))}` : ''}</span><button class="fwrbtn" data-fw="refresh" ${busy ? 'disabled' : ''} title="Re-read all 5 chains and the NFT list now" aria-label="Refresh wallet contents">${I.refresh}<span>Refresh</span></button></span></div>
-        ${S.nfts == null && !S.nftNote ? '<div class="mut small">Loading…</div>' : nfts.length ? `<div class="fwnftg">${nfts.slice(0, 12).map(n => `<div class="nftc"><img src="${esc(nftImg(n))}" alt="" loading="lazy"><div><b>${esc(n.name || '#' + n.id)}</b>${logo(n.chain)}</div></div>`).join('')}</div>` : `<div class="mut small">${S.nfts ? 'No NFTs inside yet.' : ''}</div>`}
+        ${S.nfts == null && !S.nftNote ? '<div class="mut small">Loading…</div>' : nfts.length ? `<div class="fwnftg">${nfts.slice(0, 12).map(n => `<div class="nftc"><img src="${esc(nftImg(n))}" alt="" loading="lazy"><div><b>${nftNameHtml(n.name, n.id)}</b>${logo(n.chain)}</div></div>`).join('')}</div>` : `<div class="mut small">${S.nfts ? 'No NFTs inside yet.' : ''}</div>`}
         ${S.nftNote ? `<div class="mut small" style="margin-top:8px">${esc(S.nftNote)}</div>` : ''}</section>
       <section class="fwcard fwsec"><div class="sechd"><h3>Status on each chain</h3><span class="mut small">live from the hubs</span></div>
         <div class="fwst"><div class="h"><span>Chain</span><span>Foot</span><span>Account</span><span>Lock</span></div>${S.cs.map(c => `<div><span>${logo(c.k)} ${esc(chains[c.k].name)}</span><span>${!c.ok ? '<i class="mut">unreadable</i>' : c.live && c.live !== ZERO ? '<b class="ok">Active here</b>' : '<i class="mut">Not here</i>'}</span><span>${c.deployed == null ? '?' : c.deployed ? 'Deployed' : '<i class="mut">Counterfactual</i>'}</span><span>${c.paused ? '<b class="warn">Paused</b>' : c.lock?.locked ? `<b class="warn">Locked #${c.lock.lockId}</b>` : '<i class="mut">-</i>'}</span></div>`).join('')}</div>
@@ -209,7 +210,7 @@ function assets(): Asset[] {
   const out: Asset[] = [];
   S.cs.forEach(c => { if (c.bal.native) out.push({ key: `${c.k}|n`, k: c.k, kind: 'native', label: NATIVE[c.k].symbol, bal: c.bal.native, decimals: 18 });
     TOKENS[c.k].forEach((t, i) => { const v = c.bal.tokens[i]; if (v) out.push({ key: `${c.k}|${t.address}`, k: c.k, kind: 'erc20', label: t.symbol, bal: v, decimals: t.decimals, token: t.address }); }); });
-  (S.nfts || []).forEach(n => { if ((FW_CHAINS as readonly string[]).includes(n.chain)) out.push({ key: `${n.chain}|${n.contract}|${n.id}`, k: n.chain as FwChain, kind: 'nft', label: n.name || `#${n.id}`, bal: 1n, decimals: 0, nft: n }); });
+  (S.nfts || []).forEach(n => { if ((FW_CHAINS as readonly string[]).includes(n.chain)) out.push({ key: `${n.chain}|${n.contract}|${n.id}`, k: n.chain as FwChain, kind: 'nft', label: nftTitle(n.name, n.id), bal: 1n, decimals: 0, nft: n }); });
   return out;
 }
 /** Recipient: 0x address, "LIL FOOT #n" or "footN.multisea" (resolves to that foot's account). */

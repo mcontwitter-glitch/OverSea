@@ -6,6 +6,7 @@ import { createWalletClient, custom, encodeFunctionData, parseAbiItem, concat, t
 import { API, wallet, openConnect, overlay, ensureChain, readClient, vchain, friendly } from './wallet';
 import { usdRates } from './shell';
 import { chains, esc, logo, fmtWei, usdTxt, cart, addToCart, removeFromCart, clearCart, reportFill, topUpQuote, runRelay, balances, closed, type CartItem } from './gx';
+import { nftNameHtml, nftTitle } from './nftname';
 import { fulfillAvailableCalldata, fulfillCalldata } from './seaorder';
 import { gasUnits, gasPrice, gasFor } from './txgas';
 
@@ -29,7 +30,7 @@ export async function openSweep(all: CartItem[], colName: string) {
     const sel = pick(); const per: Record<string, number> = {}; sel.forEach(l => per[l.chain] = (per[l.chain] || 0) + l.price);
     const usd = sel.reduce((s, l) => s + l.price * rateOf(rates, l.chain), 0);
     const msFee = sel.filter(l => l.source === 'multisea').reduce((s, l) => s + l.price * 0.005 * rateOf(rates, l.chain), 0);
-    out.innerHTML = `<div class="swlist">${sel.map(l => `<div class="swi">${l.img ? `<img src="${esc(l.img)}" alt="">` : '<span class="ph"></span>'}<span>${esc(l.name)}</span>${logo(l.chain)}<b>${+l.price.toFixed(5)} ${esc(l.currency)}</b><i class="src ${l.source === 'multisea' ? 'ms' : 'os'}">${l.source === 'multisea' ? 'MultiSea' : 'OpenSea'}</i></div>`).join('') || '<p class="mut">No listings on the selected chains.</p>'}</div>
+    out.innerHTML = `<div class="swlist">${sel.map(l => `<div class="swi">${l.img ? `<img src="${esc(l.img)}" alt="">` : '<span class="ph"></span>'}<span>${nftNameHtml(l.name, l.id)}</span>${logo(l.chain)}<b>${+l.price.toFixed(5)} ${esc(l.currency)}</b><i class="src ${l.source === 'multisea' ? 'ms' : 'os'}">${l.source === 'multisea' ? 'MultiSea' : 'OpenSea'}</i></div>`).join('') || '<p class="mut">No listings on the selected chains.</p>'}</div>
       <div class="kv bkv">${Object.entries(per).map(([k, v]) => `<span>${logo(k)} ${esc(chains[k].name)}</span><b>${+v.toFixed(6)} ${esc(chains[k].native)}</b>`).join('')}
         <span>MultiSea fee</span><b>${usdTxt(msFee) || '$0.00'} <i class="usd">included in MultiSea listings</i></b>
         <span>Total</span><b class="xtot">${usdTxt(usd)}</b></div>
@@ -125,8 +126,8 @@ export async function checkout(items: CartItem[]) {
           if (rc.status === 'success') { reportFill(p.chain, h); done.push(...p.native.map(x => x.item.key)); log.push(`<a href="${c.explorer}/tx/${h}" target="_blank" rel="noopener">${esc(c.name)}: ${orders.length} MultiSea ↗</a>`); } else failed.push(...p.native.map(x => x.item.key));
         }
         for (const o of p.os) {
-          status(`Confirm ${esc(o.item.name)} (OpenSea) in your wallet…`);
-          try { const gas = await gasFor(p.chain, { to: o.tx.to, data: o.data, value: o.value }, need > 0n); const h = await wc.sendTransaction({ account: me, to: o.tx.to, value: o.value, data: o.data, ...(gas ? { gas } : {}) }); const rc = await pub.waitForTransactionReceipt({ hash: h, timeout: 180_000 }); if (rc.status === 'success') { reportFill(p.chain, h); done.push(o.item.key); log.push(`<a href="${c.explorer}/tx/${h}" target="_blank" rel="noopener">${esc(o.item.name)} ↗</a>`); } else failed.push(o.item.key); }
+          status(`Confirm ${esc(nftTitle(o.item.name, o.item.id))} (OpenSea) in your wallet…`);
+          try { const gas = await gasFor(p.chain, { to: o.tx.to, data: o.data, value: o.value }, need > 0n); const h = await wc.sendTransaction({ account: me, to: o.tx.to, value: o.value, data: o.data, ...(gas ? { gas } : {}) }); const rc = await pub.waitForTransactionReceipt({ hash: h, timeout: 180_000 }); if (rc.status === 'success') { reportFill(p.chain, h); done.push(o.item.key); log.push(`<a href="${c.explorer}/tx/${h}" target="_blank" rel="noopener">${esc(nftTitle(o.item.name, o.item.id))} ↗</a>`); } else failed.push(o.item.key); }
           catch (e: any) { if (e?.code === 4001 || /rejected/i.test(e?.message || '')) throw e; failed.push(o.item.key); }
         }
       } catch (e: any) { failed.push(...p.native.map(x => x.item.key), ...p.os.map(x => x.item.key)); log.push(`<span class="errc">${esc(c.name)}: ${esc(friendly(e, p.chain))}</span>`); }
@@ -145,7 +146,7 @@ export function cartPage(el: HTMLElement) {
     const fee = c.filter(i => i.source === 'multisea').reduce((s, i) => s + i.price * 0.005 * rateOf(rates, i.chain), 0);
     el.innerHTML = `<h2>Cart</h2><p class="mut">One cart across chains: add NFTs from any chain, then pay with any token you hold on any chain. Use <b>🧹 Sweep</b> on any collection page to add the cheapest N.</p>
       ${c.length ? Object.entries(per).map(([k, l]) => `<div class="fcard"><div class="gh">${logo(k)} ${esc(chains[k].name)} <span class="mut small">${l.length} item(s) · ${l.filter(x => x.source === 'multisea').length ? '1 batched Seaport tx' : ''}${l.filter(x => x.source === 'opensea').length ? ` + ${l.filter(x => x.source === 'opensea').length} OpenSea tx` : ''}</span></div>
-        ${l.map(i => `<div class="swi">${i.img ? `<img src="${esc(i.img)}" alt="">` : '<span class="ph"></span>'}<span>${esc(i.name)}</span><b>${+i.price.toFixed(5)} ${esc(i.currency)}</b><i class="src ${i.source === 'multisea' ? 'ms' : 'os'}">${i.source === 'multisea' ? 'MultiSea' : 'OpenSea'}</i><button class="x sm" data-rm="${esc(i.key)}">✕</button></div>`).join('')}</div>`).join('') : '<div class="empty">Your cart is empty. <a href="/c/lil-foots">Sweep a collection →</a></div>'}
+        ${l.map(i => `<div class="swi">${i.img ? `<img src="${esc(i.img)}" alt="">` : '<span class="ph"></span>'}<span>${nftNameHtml(i.name, i.id)}</span><b>${+i.price.toFixed(5)} ${esc(i.currency)}</b><i class="src ${i.source === 'multisea' ? 'ms' : 'os'}">${i.source === 'multisea' ? 'MultiSea' : 'OpenSea'}</i><button class="x sm" data-rm="${esc(i.key)}">✕</button></div>`).join('')}</div>`).join('') : '<div class="empty">Your cart is empty. <a href="/c/lil-foots">Sweep a collection →</a></div>'}
       ${c.length ? `<div class="kv bkv"><span>Items</span><b>${c.length}</b><span>MultiSea fee</span><b>${usdTxt(fee) || '$0.00'} <i class="usd">included · +$0.30 per Relay route if you pay from another chain or token</i></b><span>Total</span><b class="xtot">${usdTxt(usd)}</b></div>
         <div class="two"><button class="bbtn ghost" data-act="clear-cart">Clear</button><button class="bbtn" data-act="checkout">Checkout</button></div>` : ''}`;
   };

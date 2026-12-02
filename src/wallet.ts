@@ -7,6 +7,7 @@ import { unauthorized, authHint, unlockAccount, switchOrAddChain } from './walle
 export { unauthorized, authHint };
 import { sol } from './solconnect';
 import { solConnectSection, bindSolConnectSection, solMenuBlock, openSolMenu, initSol } from './solmenu';
+import { nftNameHtml, nftTitle } from './nftname';
 
 type P6963 = { info: { uuid: string; name: string; icon: string; rdns: string }; provider: any };
 type ChainCfg = { rpcs?: string[]; name: string; chainId: number; rpc: string; native: string; openseaSlug: string | null; explorer: string };
@@ -262,7 +263,7 @@ export function friendly(e: any, chainKey?: string): string {
 export async function startBuy(it: BuyItem, onSold: (id: number) => void, onGone: (id: number) => void) {
   if (!wallet.address) { openConnect(); return; }
   const c = chains[it.chain]; const os = c.openseaSlug!;
-  const m = overlay(`<div class="bhead"><img src="${esc(it.img)}" alt=""><div><div class="mut">${esc(c.name)}</div><h3>${esc(it.name)}</h3></div></div><div class="bbody"><div class="spin"></div> Checking listing on OpenSea…</div>`);
+  const m = overlay(`<div class="bhead"><img src="${esc(it.img)}" alt=""><div><div class="mut">${esc(c.name)}</div><h3>${nftNameHtml(it.name, it.id)}</h3></div></div><div class="bbody"><div class="spin"></div> Checking listing on OpenSea…</div>`);
   const body = m.querySelector('.bbody') as HTMLElement;
   const fail = (msg: string) => { body.innerHTML = `<p class="err">${esc(msg)}</p><button class="bbtn ghost mx2">Close</button>`; body.querySelector('.mx2')!.addEventListener('click', () => m.remove()); };
   try {
@@ -309,7 +310,7 @@ export async function startBuy(it: BuyItem, onSold: (id: number) => void, onGone
       <button class="bbtn go" ${enough ? '' : 'disabled'}>Confirm purchase</button>`;
     await new Promise<void>((res, rej) => {
       body.querySelector('.go')!.addEventListener('click', () => res());
-      body.querySelector('.cardpay')?.addEventListener('click', () => { m.remove(); import('./cardpay').then(x => x.openCardPay({ chain: it.chain, receiver: wallet.address as string, shortWei: pre.short, title: it.name, img: it.img, restart: () => startBuy(it, onSold, onGone) })); rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
+      body.querySelector('.cardpay')?.addEventListener('click', () => { m.remove(); import('./cardpay').then(x => x.openCardPay({ chain: it.chain, receiver: wallet.address as string, shortWei: pre.short, title: nftTitle(it.name, it.id), img: it.img, restart: () => startBuy(it, onSold, onGone) })); rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
       body.querySelector('.xpay')?.addEventListener('click', () => { m.remove(); import('./xpay').then(x => x.openXPay({ it, price, currency: cur, tx, orders: fj.orders, onSold, restart: () => startBuy(it, onSold, onGone) })); rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
       m.addEventListener('click', e => { if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
     });
@@ -324,7 +325,7 @@ export async function startBuy(it: BuyItem, onSold: (id: number) => void, onGone
     const rc = await pub.waitForTransactionReceipt({ hash, timeout: 180_000 });
     if (rc.status !== 'success') throw new Error('Transaction reverted. The listing may have been filled by someone else.');
     onSold(it.id); reportFill(it.chain, hash);
-    body.innerHTML = `<p class="ok">✓ Purchased! ${esc(it.name)} is yours.</p><a class="bbtn" href="${link}" target="_blank" rel="noopener">View transaction ↗</a>`;
+    body.innerHTML = `<p class="ok">✓ Purchased! ${esc(nftTitle(it.name, it.id))} is yours.</p><a class="bbtn" href="${link}" target="_blank" rel="noopener">View transaction ↗</a>`;
   } catch (e: any) { if (e?.kind !== 'closed') fail(friendly(e)); }
 }
 

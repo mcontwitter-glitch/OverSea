@@ -1,6 +1,7 @@
 import CFG from '../config/collections.json';
 import { wallet, onWallet, openConnect, overlay } from './wallet';
 import { frame, esc, logo, chains } from './gx';
+import { nftNameHtml, nftTitle } from './nftname';
 import { api, getSession, signIn, uploadImage } from './auth';
 import { profileAvatar, profileName, shortAddr } from './names';
 import { ownedNfts, insightOn } from './insight';
@@ -34,7 +35,7 @@ function thumb(n: GalNft) {
   const foot = CFG.collections.find(c => c.slug === 'lil-foots')?.deployments.find(d => d.chain === n.chain && d.address.toLowerCase() === n.contract);
   return foot ? `/img/lil-foots/s/${n.id}.webp` : '';
 }
-function label(n: GalNft) { return n.name || (n.collection ? `${n.collection} #${n.id}` : `#${n.id}`); }
+function label(n: GalNft) { return nftTitle(n.name || (n.collection ? `${n.collection} #${n.id}` : `#${n.id}`), n.id); }
 
 async function pickNft() {
   if (!wallet.address) { openConnect(); return; }
@@ -70,7 +71,7 @@ async function pickNft() {
     else body = `<div class="nftgalgrid">${list.map((n, i) => {
       const sel = state.selected && state.selected.chain === n.chain && state.selected.contract === n.contract && state.selected.id === n.id;
       const src = thumb(n);
-      return `<button type="button" class="nftgalcard${sel ? ' on' : ''}" data-i="${state.items.indexOf(n)}" title="${esc(label(n))}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="nftgalph">NFT</div>'}<div><b>${esc(label(n))}</b><span>${logo(n.chain)}${n.standard && /1155/.test(n.standard) ? ' · 1155' : ''}</span></div></button>`;
+      return `<button type="button" class="nftgalcard${sel ? ' on' : ''}" data-i="${state.items.indexOf(n)}" title="${esc(label(n))}">${src ? `<img src="${esc(src)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : '<div class="nftgalph">NFT</div>'}<div><b>${nftNameHtml(n.name || (n.collection ? `${n.collection} #${n.id}` : `#${n.id}`), n.id)}</b><span>${logo(n.chain)}${n.standard && /1155/.test(n.standard) ? ' · 1155' : ''}</span></div></button>`;
     }).join('')}</div>`;
     const hardFail = state.failed.filter(k => !state.unsupported.includes(k));
     const notes = [hardFail.length ? `Couldn’t reach ${hardFail.map(k => chains[k]?.name || k).join(', ')}.` : '',

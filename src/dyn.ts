@@ -4,6 +4,7 @@ import CFG from '../config/collections.json';
 import { checkApi, onWallet, wallet, apiReady, API, startBuy, readClient } from './wallet';
 import { mergeListingRows, cheapestByKey, holderOnChain, listSupport, sellBtnState, sellBtnHtml, buyable, type ListingRow } from './sellui';
 import { navHtml, bindNav, esc, soon, media , usdRates, type UsdRates, mcapFromFloor, mcapStatHtml, bestFloor, priceInUsd, volumeText, usdTitle } from './shell';
+import { nftNameHtml } from './nftname';
 import { openEdit, linksHtml } from './edit';
 import { openFounder, isFounder, founderBtn } from './founder';
 import { logo } from './gx';
@@ -77,7 +78,7 @@ function render() {
   const shown = gridItems();
   const itemsHtml = `<div class="chips dchips">${col.deployments.map((d: any) => `<button class="chip ${chain === d.chain ? 'on' : ''}" data-chain="${d.chain}"><img class="cl" src="/logos/${d.chain}.svg" alt="">${esc(chains[d.chain]?.name)}${chainStats?.[d.chain] != null ? ` <em>${chainStats[d.chain].live.toLocaleString()}</em>` : ''}</button>`).join('')}</div>
   <div class="content"><div class="bar"><button class="chip ${itemStatus === 'all' ? 'on' : ''}" data-status="all">All</button><button class="chip ${itemStatus === 'listed' ? 'on' : ''}" data-status="listed">Listed</button><select class="sort" aria-label="Sort">${([['price-asc', 'Price: low to high', 'Price ↑'], ['price-desc', 'Price: high to low', 'Price ↓']] as const).map(([v, n, sh]) => `<option value="${v}" ${itemSort === v ? 'selected' : ''}>${window.innerWidth <= 640 ? sh : n}</option>`).join('')}</select>${L.size ? '<button class="sweepbtn" data-act="sweep" title="Buy the cheapest N listings">🧹 Sweep</button>' : ''}</div>
-  <div class="grid">${shown.map(it => { const l = L.get(it.chain + ':' + it.id); return `<div class="card" data-nft="${it.chain}:${it.id}"><div class="ci">${nftImg(it.image, it.imageAlt, 384, 384, it)}<span class="badge"><img class="cl" src="/logos/${it.chain}.svg" alt=""></span></div><div class="cb"><div class="cn">${esc(it.name || '#' + it.id)}</div><div class="cp">${l ? `<b>${fmt(l.price)} ${esc(l.currency)}</b>${usdHint(l)}` : '<span class="mut">Not listed</span>'}</div>${itemActs(it.chain, it.id, l, '')}</div></div>`; }).join('')}</div>
+  <div class="grid">${shown.map(it => { const l = L.get(it.chain + ':' + it.id); return `<div class="card" data-nft="${it.chain}:${it.id}"><div class="ci">${nftImg(it.image, it.imageAlt, 384, 384, it)}<span class="badge"><img class="cl" src="/logos/${it.chain}.svg" alt=""></span></div><div class="cb"><div class="cn">${nftNameHtml(it.name, it.id)}</div><div class="cp">${l ? `<b>${fmt(l.price)} ${esc(l.currency)}</b>${usdHint(l)}` : '<span class="mut">Not listed</span>'}</div>${itemActs(it.chain, it.id, l, '')}</div></div>`; }).join('')}</div>
   ${itemStatus !== 'listed' && next ? '<div class="more"><button data-act="more">Load more</button></div>' : ''}</div>`;
   app.innerHTML = `${navHtml()}
   <div class="banner ${col.banner ? 'has-img' : ''}" style="${col.banner ? `background-image:url(${esc(media(col.banner))})` : ''}">${col.banner ? '' : `<div class="banner-art">${items.slice(0, 12).map(i => nftImg(i.image, i.imageAlt, 384, 384, i) ? `<span>${nftImg(i.image, i.imageAlt, 384, 384, i)}</span>` : '').join('')}</div>`}<div class="banner-fade"></div>
@@ -117,7 +118,7 @@ function activityView() {
   const route = (a: Row) => a.type !== 'bridge' ? '' : `<small class="mut">${a.dir === 'out' ? `from ${cn(a.chain)}` : a.dir === 'in' ? `to ${cn(a.chain2!)}` : `${cn(a.chain)} → ${cn(a.chain2!)}`}</small>`;
   return `<div class="act"><div class="acth"><span>Event</span><span>Item</span><span>Price</span><span>From</span><span>To</span><span>Time</span></div>
    ${rows.slice(0, 200).map(a => { const it = byKey.get(a.chain + ':' + a.id); const u = txUrl(a.chain, a.tx), u2 = a.tx2 && a.chain2 ? txUrl(a.chain2, a.tx2) : ''; return `<div class="actr"><span class="ev">${logo(a.chain)}<b class="t-${a.type}">${label(a)}</b>${route(a)}</span>
-     <span class="ai">${nftImg(it?.image, it?.imageAlt, 40, 40, it)}<span>${esc(it?.name || '#' + a.id)}</span></span>
+     <span class="ai">${nftImg(it?.image, it?.imageAlt, 40, 40, it)}<span>${nftNameHtml(it?.name, a.id)}</span></span>
      <span>${a.type === 'sale' && a.price != null ? `${fmt(a.price)} ${esc(String(a.currency || '').startsWith('0x') ? short(a.currency) : a.currency)}` : '-'}</span><span>${addrLink(a.from)}</span><span>${addrLink(a.to)}</span>
      <span>${u ? `<a href="${u}" target="_blank" rel="noopener" title="${cn(a.chain)} transaction">${ago(a.ts)} ↗</a>` : ago(a.ts)}${u2 ? ` <a class="small mut" href="${u2}" target="_blank" rel="noopener" title="${cn(a.chain2!)} transaction">${cn(a.chain2!)} ↗</a>` : ''}</span></div>`; }).join('') || `<div class="empty">${activityState === 'loading' || activityState === 'idle' ? 'Loading on-chain activity…' : activityState === 'error' ? "Couldn't load activity. Try again in a minute." : 'No activity found'}</div>`}</div>`;
 }
@@ -225,7 +226,7 @@ function openNft(ch: string, id: number) {
   const traitsHtml = (tr?: { type: string; value: string }[]) => !tr ? '<div class="mut small">Loading traits…</div>' : tr.length ? tr.map(x => `<div class="trait"><span>${esc(x.type)}</span><b>${esc(x.value)}</b></div>`).join('') : '<div class="mut small">No traits</div>';
   const m = document.createElement('div'); m.className = 'modal';
   m.innerHTML = `<div class="mbox"><button class="x mx">✕</button><div class="mimg">${nftImg(it.image, it.imageAlt, 768, 768, it)}</div><div class="minfo">
-    <div class="mcol">${esc(col.name)}</div><h2>${esc(it.name || '#' + id)}</h2>${shareBtns(col.slug || slug, col.name)}
+    <div class="mcol">${esc(col.name)}</div><h2>${nftNameHtml(it.name, id)}</h2>${shareBtns(col.slug || slug, col.name)}
     <div data-own>${ownHtml()}</div>
     <div class="pricebox"><div class="mut">Current price</div><div class="big">${l ? `<img class="cl" src="/logos/${l.chain}.svg" alt=""> ${fmt(l.price)} ${esc(l.currency)}${usdHint(l)}` : '-'}</div>${itemActs(ch, id, l, 'big')}<div class="osls">${osLinks}</div></div>
     <div class="gh">Traits</div><div class="tgrid" data-traits>${traitsHtml(nftTraits.get(k))}</div>
