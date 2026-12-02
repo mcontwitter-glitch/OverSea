@@ -68,7 +68,11 @@
    "logo": "robinhood",
    "rpc": "https://rpc.mainnet.chain.robinhood.com",
    "explorer": "https://robinhoodchain.blockscout.com",
-   "factory": "0x85F8EcA695CD9293ce292590B875e4BE5f8c6E55",
+   "factory": "0xd90243Fc292B19a11333C9A901e134518e869c3b",
+   "priorFactories": [
+    "0x85F8EcA695CD9293ce292590B875e4BE5f8c6E55",
+    "0x6a140fdBa6b79716FF607EA72cbCe09Df8ABd81D"
+   ],
    "refuel": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419"
   }
  },
