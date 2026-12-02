@@ -15,6 +15,7 @@ import { profileWallets, authorizeLink, finishLink, unlinkWallet, MAX_LINKED, ty
 import { imageSrc } from './datauri';
 import { cacheGet, cachePut } from './colcache';
 import { apiFetch } from './apifetch';
+import { mergeListingRows, listSupport, sellBtnState, sellBtnHtml, type ListingRow } from './sellui';
 const ERC20 = parseAbi(['function transfer(address,uint256) returns (bool)']);
 const ERC721 = parseAbi(['function safeTransferFrom(address,address,uint256)']);
 const ERC1155 = parseAbi(['function safeTransferFrom(address,address,uint256,uint256,bytes)', 'function balanceOf(address,uint256) view returns (uint256)']);
@@ -31,12 +32,13 @@ const own = (n: Nft): Nft => { const x = ownCol(n); return x ? { ...n, image: `/
 const itemHref = (n: Nft) => { const x = ownCol(n); return x ? `/c/${x.c.slug}?item=${x.id}` : (n as any).href || ''; };
 const chainName = (k: string) => chains[k]?.name || (k === 'solana' ? 'Solana' : k);
 const nftKey = (n: Nft) => `${n.chain}|${n.contract.toLowerCase()}|${n.id}`;
-const nftCard = (n: Nft, me: boolean) => {
+const nftCard = (n: Nft, me: boolean, acts = '') => {
   const href = itemHref(n);
   const send = me && /^(erc721|erc1155)$/.test(n.standard || '') ? `<button type="button" class="obtn sm" data-send="${esc(nftKey(n))}">Send</button>` : '';
   const pack = /1155/.test(n.standard || '') || (n as any).pack;
   const inner = `${imageUrl(n.image) ? `<img src="${esc(imageUrl(n.image))}" alt="${esc(n.name || '#' + n.id)}" loading="lazy">` : '<div class="uwmissing">NFT</div>'}<div><b>${esc(n.name || '#' + n.id)}</b>${logo(n.chain)}</div><div class="mut small">${esc(chainName(n.chain))}${pack ? ' · pack' : ''}${n.quantity && n.quantity !== '1' ? ' × ' + esc(n.quantity) : ''}${send}${pack ? ` · <a href="/my-packs">Open</a>` : ''}</div>`;
-  return href ? `<a class="nftc" href="${esc(href)}">${inner}</a>` : `<div class="nftc">${inner}</div>`;
+  const body = href ? `<a class="nftc" href="${esc(href)}">${inner}</a>` : `<div class="nftc">${inner}</div>`;
+  return acts ? `<div class="nftc-wrap">${body}<div class="nftc-acts">${acts}</div></div>` : body;
 };
 const NFT_CHAINS = ['base', 'ethereum', 'apechain', 'bnb', 'robinhood'] as const;
 function colInfo(n: Nft): { key: string; label: string } {
@@ -120,7 +122,8 @@ async function attachTimes(list: Nft[], owner: string) {
 export function mountUserWallet(root: HTMLElement, address: Hex) {
   const allChains = [...FW_CHAINS, 'abstract'];
   const S = { balances: [] as Bal[], rates: null as UsdRates | null, nfts: null as Nft[] | null, note: '', cursors: {} as Record<string, string>, insightPage: {} as Record<string, number>, busy: false, receive: false, chain: '', col: '', sort: 'recent' as 'recent' | 'minted' | 'az',
-    prof: undefined as ProfileWallets | null | undefined, mine: [] as Bal[], wal: '', add: /^#add-(solana|wallet)$/.test(location.hash), pending: '' , lnErr: '', lnBusy: '' };
+    prof: undefined as ProfileWallets | null | undefined, mine: [] as Bal[], wal: '', add: /^#add-(solana|wallet)$/.test(location.hash), pending: '' , lnErr: '', lnBusy: '',
+    listRows: {} as Record<string, ListingRow[]>, nativeCfg: {} as Record<string, { seaport?: string; chains?: Record<string, { chainId: number; native: string }> } | null> };
   const me0 = address.toLowerCase();
   const isMe = () => !!wallet.address && wallet.address.toLowerCase() === me0;
   // Multi-wallet profile: `primary` owns the name/avatar; NFTs and balances are combined across its wallets.
@@ -148,6 +151,49 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
   const merge = (list: Nft[], w: string) => { const out = [...new Map([...((buf ?? S.nfts) || []), ...list.map(own).map(n => ({ ...n, wallet: w }))].map(n => [wkey(n), n])).values()]; if (buf) buf = out; else S.nfts = out; };
   // Cursor / insight-page keys are `${wallet}|${chain}` so each linked EVM wallet pages on its own.
   const nftKeyCache = () => 'ms:wnfts:' + primary().toLowerCase();
+  let msIndex: Map<string, { slug: string; name: string }> | null = null;
+  const msOf = (n: Nft) => {
+    const x = ownCol(n); if (x) return { slug: x.c.slug, name: x.c.name };
+    if ((n as any).msSlug) return { slug: String((n as any).msSlug), name: colInfo(n).label };
+    return msIndex?.get(n.chain + ':' + String(n.contract).toLowerCase()) || null;
+  };
+  async function ensureMsIndex() {
+    if (msIndex) return msIndex;
+    const m = new Map<string, { slug: string; name: string }>();
+    for (const c of CFG.collections) for (const d of c.deployments) m.set(d.chain + ':' + d.address.toLowerCase(), { slug: c.slug, name: c.name });
+    try {
+      const j = await (await fetch(`${API}/collections`)).json();
+      for (const c of j.collections || []) {
+        if (c.status && c.status !== 'approved') continue;
+        for (const d of c.deployments || []) m.set(d.chain + ':' + String(d.address).toLowerCase(), { slug: c.slug, name: c.name });
+      }
+    } catch {}
+    msIndex = m; return m;
+  }
+  const fmtListPx = (n: number) => (n >= 100 ? n.toLocaleString(undefined, { maximumFractionDigits: 0 }) : (+n.toFixed(4)).toString());
+  function nftActs(n: Nft): string {
+    const viewer = wallet.address; if (!viewer) return '';
+    if ((n.wallet || address).toLowerCase() !== viewer.toLowerCase()) return '';
+    if (n.chain === 'solana' || !/erc721/i.test(n.standard || '')) return '';
+    const ms = msOf(n); if (!ms) return '';
+    const rows = S.listRows[ms.slug] || [];
+    const listing = rows.filter(l => l.chain === n.chain && String(l.id) === String(n.id)).sort((a, b) => a.price - b.price)[0];
+    const st = sellBtnState({ me: viewer, ownsOnChain: true, listing, support: listSupport(n.chain, S.nativeCfg[ms.slug]?.chains), osSlug: (CFG.chains as any)[n.chain]?.openseaSlug });
+    return sellBtnHtml(st, nftKey(n), 'sm', fmtListPx);
+  }
+  async function loadSellData() {
+    await ensureMsIndex();
+    const slugs = [...new Set((S.nfts || []).map(n => msOf(n)?.slug).filter((s): s is string => !!s))];
+    await Promise.all(slugs.map(async s => {
+      if (!S.nativeCfg[s]) S.nativeCfg[s] = await fetch(`${API}/native/config/${s}`).then(r => r.ok ? r.json() : null).catch(() => null);
+      const [osr, nr] = await Promise.all([
+        fetch(`${API}/os/${s}/listings`).then(r => r.ok ? r.json() : null).catch(() => null),
+        fetch(`${API}/native/${s}/listings`).then(r => r.ok ? r.json() : null).catch(() => null),
+      ]);
+      S.listRows[s] = mergeListingRows(osr?.listings || [], nr?.listings || []);
+    }));
+  }
+
   const persistNfts = () => { if (S.nfts) cachePut(nftKeyCache(), { at: Date.now(), nfts: S.nfts, cursors: S.cursors, insightPage: S.insightPage }).catch(() => {}); };
   function applyPart(j: any, w: string) {
     merge(j?.nfts || [], w);
@@ -253,7 +299,7 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
       : chainBalances(k as FwChain, ws)));
     S.balances = allChains.map((k, i) => price(k, sumBal(per[i])));
     S.mine = mi < 0 ? [] : allChains.map((k, i) => price(k, per[i][mi]));
-    await nftTask; await solTask; S.busy = false; draw();
+    await nftTask; await solTask; await loadSellData().catch(() => {}); S.busy = false; draw();
   }
   function collections() {
     const seen = new Map<string, string>();
@@ -294,7 +340,7 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
       ${S.nfts?.length && multi() ? `<div class="chips">${[['', 'All wallets'], ...evmWallets().map(w => [w, short(w)]), ...solWallets().map(w => [w, shortSol(w)])].map(([w, l]) => `<button type="button" class="chip ${S.wal === w ? 'on' : ''}" data-nft-wal="${esc(w)}">${w ? `<img class="chipico" src="/logos/${w.startsWith('0x') ? 'ethereum' : 'solana'}.svg" alt="">` : ''}${esc(l)} <em>${(S.nfts || []).filter(n => !w || n.wallet === w).length}</em></button>`).join('')}</div>` : ''}
       ${S.nfts?.length ? `<div class="chips">${[['','All', wnfts().filter(n => !S.col || colInfo(n).key === S.col).length] as [string, string, number], ...[...NFT_CHAINS, ...(solWallets().length || S.nfts.some(n => n.chain === 'solana') ? ['solana'] : [])].map(k => [k, chainName(k), wnfts().filter(n => n.chain === k && (!S.col || colInfo(n).key === S.col)).length] as [string, string, number])].map(([k, n, c]) => `<button type="button" class="chip ${S.chain === k ? 'on' : ''}" data-nft-chain="${esc(k)}">${k ? logo(k) : ''}${esc(n)} <em>${c}</em></button>`).join('')}</div>
       <div class="chips">${[['','All', wnfts().filter(n => !S.chain || n.chain === S.chain).length] as [string, string, number], ...collections().map(([k, n]) => [k, n, wnfts().filter(x => colInfo(x).key === k && (!S.chain || x.chain === S.chain)).length] as [string, string, number])].map(([k, n, c]) => `<button type="button" class="chip ${S.col === k ? 'on' : ''}" data-nft-col="${esc(k)}">${esc(n)} <em>${c}</em></button>`).join('')}</div>
-      ${visible().length ? `<div class="fwnftg">${visible().map(n => nftCard(n, me && (!n.wallet || n.wallet === me0))).join('')}</div>` : `<p class="mut small">${S.chain || S.col ? 'No NFTs match these filters.' : 'No NFTs found.'}</p>`}` : `<p class="mut small">${S.nfts == null ? S.busy ? 'Loading NFTs…' : 'NFT list unavailable.' : 'No NFTs found.'}</p>`}
+      ${visible().length ? `<div class="fwnftg">${visible().map(n => nftCard(n, me && (!n.wallet || n.wallet === me0), nftActs(n))).join('')}</div>` : `<p class="mut small">${S.chain || S.col ? 'No NFTs match these filters.' : 'No NFTs found.'}</p>`}` : `<p class="mut small">${S.nfts == null ? S.busy ? 'Loading NFTs…' : 'NFT list unavailable.' : 'No NFTs found.'}</p>`}
       ${[...Object.keys(S.cursors).map(k => ['more', k]), ...Object.keys(S.insightPage).map(k => ['insight', k])].map(([t, wk]) => { const [w, k] = wk.split('|'); return `<button class="obtn sm" data-${t}="${esc(wk)}">More on ${esc(chains[k].name)}${evmWallets().length > 1 ? ' · ' + esc(short(w)) : ''}</button>`; }).join('')}
       ${S.note ? `<p class="mut small">${esc(S.note)}</p>` : ''}</section></div></div>`;
   }
@@ -449,6 +495,23 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
     const s = e.target as HTMLSelectElement; if (s.hasAttribute('data-uw-sort')) { S.sort = s.value as typeof S.sort; draw(); }
   });
   root.addEventListener('click', async e => {
+    const sb = (e.target as HTMLElement).closest<HTMLElement>('[data-sell],[data-cancel],[data-buy]');
+    if (sb) {
+      e.preventDefault(); e.stopPropagation();
+      const key = sb.dataset.sell || sb.dataset.cancel || sb.dataset.buy!;
+      const n = (S.nfts || []).find(x => nftKey(x) === key); if (!n) return;
+      const ms = msOf(n); if (!ms) return;
+      const item = { id: Number(n.id), name: n.name || '#' + n.id, img: imageUrl(n.image) || '', chain: n.chain, contract: String(n.contract), slug: ms.slug };
+      const refresh = () => loadSellData().then(() => draw());
+      if (sb.dataset.sell) { import('./sell').then(s => s.openSell(item, refresh)); return; }
+      const listing = (S.listRows[ms.slug] || []).filter(l => l.chain === n.chain && String(l.id) === String(n.id)).sort((a, b) => a.price - b.price)[0];
+      if (sb.dataset.cancel && listing?.orderHash) { import('./sell').then(s => s.cancelListing(item, listing.orderHash!, refresh, listing.source === 'multisea' ? 'multisea' : 'opensea')); return; }
+      if (sb.dataset.buy && listing) {
+        if (listing.source === 'multisea') import('./sell').then(s => s.buyNative(item, listing.orderHash!, refresh, refresh));
+        else if (listing.orderHash && listing.protocolAddress) { const { startBuy } = await import('./wallet'); startBuy({ id: item.id, name: item.name, img: item.img, chain: item.chain, contract: item.contract, listing: { orderHash: listing.orderHash, protocolAddress: listing.protocolAddress } }, refresh, refresh); }
+      }
+      return;
+    }
     const lb = (e.target as HTMLElement).closest<HTMLElement>('[data-uwl]');
     if (lb) { e.preventDefault(); const a = lb.dataset.uwl!;
       if (a === 'add') { S.add = true; S.lnErr = ''; draw(); return; }
@@ -485,6 +548,7 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
   cacheGet<{ nfts: Nft[]; cursors?: Record<string, string>; insightPage?: Record<string, number> }>('ms:wnfts:' + me0).then(hit => {
     if (!hit?.nfts?.length || S.nfts) return;
     S.nfts = hit.nfts; if (hit.cursors) S.cursors = hit.cursors; if (hit.insightPage) S.insightPage = hit.insightPage; draw();
+    loadSellData().then(() => draw()).catch(() => {});
   }).catch(() => {});
   load();
 }

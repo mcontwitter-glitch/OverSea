@@ -412,7 +412,7 @@ function cartItems() {
     out.push({ key: `${l.chain}:${dep.address.toLowerCase()}:${id}`, chain: l.chain, contract: dep.address, id, name: it.name, img: thumbUrl(id), price: l.price, currency: l.currency, source: l.source || 'opensea', orderHash: l.orderHash, protocolAddress: l.protocolAddress, slug: COL.slug }); });
   return out;
 }
-function doSell(id: number) { const ch = myChain(id); if (!ch) return; import('./sell').then(s => s.openSell(sellItem(id, ch), () => {})); }
+function doSell(id: number) { const ch = myChain(id); if (!ch) return; import('./sell').then(s => s.openSell(sellItem(id, ch), () => { loadLiveListings().then(() => render()); })); }
 function doCancel(id: number) { const l = listMap.get(id); if (!l) return; import('./sell').then(s => s.cancelListing(sellItem(id, l.chain), l.orderHash, () => { listMap.delete(id); render(); }, l.source === 'multisea' ? 'multisea' : 'opensea')); }
 const eq = (l: Listing) => (!/^W?ETH$/.test(l.currency) && l.priceEth != null ? ` <span class="mut eq">≈ ${fmt(l.priceEth)} ETH</span>` : '');
 // LIL FOOTS foot wallets: "Wallet: $X" badge for feet whose wallet holds tokens (live, all 5 chains; see /w/<id>).

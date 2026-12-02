@@ -2,6 +2,7 @@
 import { shareBtns } from './share';
 import CFG from '../config/collections.json';
 import { checkApi, onWallet, wallet, apiReady, API, startBuy, readClient } from './wallet';
+import { mergeListingRows, cheapestByKey, holderOnChain, listSupport, sellBtnState, sellBtnHtml, buyable, type ListingRow } from './sellui';
 import { navHtml, bindNav, esc, soon, media , ethUsdRate, mcapUsd, mcapStatHtml, bestFloor } from './shell';
 import { openEdit, linksHtml } from './edit';
 import { openFounder, isFounder, founderBtn } from './founder';
@@ -33,8 +34,9 @@ const ago = (ts: number | null) => { if (!ts) return '-'; const s = Date.now() /
 let bridgeEl: HTMLElement | null = null;
 let liveSupply = 0; // supply read from the contract (maxSupply / totalSupply) when the record has none, e.g. a plain listing like Ohmies
 let chainStats: LiveStats | null = null, chainStatsAt: number | null = null, chainStatsFailed: string[] = [];
+let nativeCfg: { seaport?: string; chains?: Record<string, { chainId: number; native: string }> } | null = null;
 const fmt = (n: number) => (n >= 100 ? n.toLocaleString(undefined, { maximumFractionDigits: 0 }) : (+n.toFixed(4)).toString());
-const lmap = () => { const m = new Map<string, any>(); listings.forEach(l => { const k = l.chain + ':' + l.id; const c = m.get(k); if (!c || l.price < c.price) m.set(k, l); }); return m; };
+const lmap = () => cheapestByKey(listings as ListingRow[]);
 let itemStatus: 'all' | 'listed' = 'all';
 let itemSort: 'price-asc' | 'price-desc' = 'price-asc';
 function itemOf(l: any) {
@@ -71,7 +73,7 @@ function render() {
   const shown = gridItems();
   const itemsHtml = `<div class="chips dchips">${col.deployments.map((d: any) => `<button class="chip ${chain === d.chain ? 'on' : ''}" data-chain="${d.chain}"><img class="cl" src="/logos/${d.chain}.svg" alt="">${esc(chains[d.chain]?.name)}${chainStats?.[d.chain] != null ? ` <em>${chainStats[d.chain].live.toLocaleString()}</em>` : ''}</button>`).join('')}</div>
   <div class="content"><div class="bar"><button class="chip ${itemStatus === 'all' ? 'on' : ''}" data-status="all">All</button><button class="chip ${itemStatus === 'listed' ? 'on' : ''}" data-status="listed">Listed</button><select class="sort" aria-label="Sort">${([['price-asc', 'Price: low to high', 'Price ↑'], ['price-desc', 'Price: high to low', 'Price ↓']] as const).map(([v, n, sh]) => `<option value="${v}" ${itemSort === v ? 'selected' : ''}>${window.innerWidth <= 640 ? sh : n}</option>`).join('')}</select>${L.size ? '<button class="sweepbtn" data-act="sweep" title="Buy the cheapest N listings">🧹 Sweep</button>' : ''}</div>
-  <div class="grid">${shown.map(it => { const l = L.get(it.chain + ':' + it.id); return `<div class="card" data-nft="${it.chain}:${it.id}"><div class="ci">${nftImg(it.image, it.imageAlt)}<span class="badge"><img class="cl" src="/logos/${it.chain}.svg" alt=""></span></div><div class="cb"><div class="cn">${esc(it.name || '#' + it.id)}</div><div class="cp">${l ? `<b>${fmt(l.price)} ${esc(l.currency)}</b>` : '<span class="mut">Not listed</span>'}</div>${l && chains[it.chain]?.openseaSlug ? `<button class="buy" data-buy="${it.chain}:${it.id}">Buy</button>` : ''}</div></div>`; }).join('')}</div>
+  <div class="grid">${shown.map(it => { const l = L.get(it.chain + ':' + it.id); return `<div class="card" data-nft="${it.chain}:${it.id}"><div class="ci">${nftImg(it.image, it.imageAlt)}<span class="badge"><img class="cl" src="/logos/${it.chain}.svg" alt=""></span></div><div class="cb"><div class="cn">${esc(it.name || '#' + it.id)}</div><div class="cp">${l ? `<b>${fmt(l.price)} ${esc(l.currency)}</b>` : '<span class="mut">Not listed</span>'}</div>${itemActs(it.chain, it.id, l, '')}</div></div>`; }).join('')}</div>
   ${itemStatus !== 'listed' && next ? '<div class="more"><button data-act="more">Load more</button></div>' : ''}</div>`;
   app.innerHTML = `${navHtml()}
   <div class="banner ${col.banner ? 'has-img' : ''}" style="${col.banner ? `background-image:url(${esc(media(col.banner))})` : ''}">${col.banner ? '' : `<div class="banner-art">${items.slice(0, 12).map(i => nftImg(i.image) ? `<span>${nftImg(i.image, i.imageAlt)}</span>` : '').join('')}</div>`}<div class="banner-fade"></div>
@@ -160,17 +162,52 @@ app.addEventListener('click', e => {
   const c = t.closest('[data-chain]') as HTMLElement; if (c) { chain = c.dataset.chain!; view = 'items'; loadItems(true); return; }
   const a = t.closest('[data-act]') as HTMLElement;
   if (a?.dataset.act === 'more') loadItems();
-  if (a?.dataset.act === 'sweep') { const L = lmap(); const me = wallet.address?.toLowerCase(); const ci = [...L.values()].filter(l => chains[l.chain]?.openseaSlug && (!l.seller || l.seller.toLowerCase() !== me)).map(l => { const dep = col.deployments.find((x: any) => x.chain === l.chain); const it = itemOf(l); return dep ? { key: `${l.chain}:${dep.address.toLowerCase()}:${l.id}`, chain: l.chain, contract: dep.address, id: l.id, name: it?.name || `${col.name} #${l.id}`, img: it?.image || '', price: l.price, currency: l.currency, source: l.source || 'opensea', orderHash: l.orderHash, protocolAddress: l.protocolAddress, slug } : null; }).filter(Boolean); import('./cart').then(c => c.openSweep(ci as any, col.name)); return; }
+  if (a?.dataset.act === 'sweep') { const L = lmap(); const me = wallet.address?.toLowerCase(); const ci = [...L.values()].filter(l => buyable(l, chains[l.chain]?.openseaSlug) && (!l.seller || l.seller.toLowerCase() !== me)).map(l => { const dep = col.deployments.find((x: any) => x.chain === l.chain); const it = itemOf(l); return dep ? { key: `${l.chain}:${dep.address.toLowerCase()}:${l.id}`, chain: l.chain, contract: dep.address, id: l.id, name: it?.name || `${col.name} #${l.id}`, img: it?.image || '', price: l.price, currency: l.currency, source: l.source || 'opensea', orderHash: l.orderHash, protocolAddress: l.protocolAddress, slug } : null; }).filter(Boolean); import('./cart').then(c => c.openSweep(ci as any, col.name)); return; }
   if (a?.dataset.act === 'edit') openEdit(col, x => { col = { ...col, ...x }; render(); });
   if (a?.dataset.act === 'founder') openFounder({ name: col.name, slug: col.slug, deployments: col.deployments, creator: col.creator, supply: Number(col.supply || col.maxSupply || 0) || undefined });
+  const sb = t.closest('[data-sell],[data-cancel]') as HTMLElement;
+  if (sb) { e.stopPropagation(); sb.dataset.sell ? doSell(sb.dataset.sell) : doCancel(sb.dataset.cancel!); return; }
   const b = t.closest('[data-buy]') as HTMLElement;
   if (b) { doBuy(b.dataset.buy!); return; }
   if (t.closest('a.ulink')) return;
   const card = t.closest('[data-nft]') as HTMLElement; if (card) { const [ch, id] = card.dataset.nft!.split(':'); openNft(ch, +id); }
 });
+function depOf(ch: string) { return col?.deployments?.find((x: any) => x.chain === ch); }
+function sellItemOf(ch: string, id: number) {
+  const d = depOf(ch); const it = items.find(x => x.chain === ch && x.id === id); const l = lmap().get(ch + ':' + id);
+  return { id, name: it?.name || l?.name || '#' + id, img: it?.image || l?.image || '', chain: ch, contract: d.address, slug: col.slug || slug };
+}
+function itemActs(ch: string, id: number, l: ListingRow | undefined, cls: string) {
+  const me = wallet.address;
+  const st = sellBtnState({
+    me, ownsOnChain: holderOnChain(owners[id], ch, me), listing: l, support: listSupport(ch, nativeCfg?.chains), osSlug: chains[ch]?.openseaSlug,
+  });
+  return sellBtnHtml(st, ch + ':' + id, cls, fmt);
+}
+async function refreshListings() {
+  const s = col?.slug || slug;
+  const [osr, nr] = await Promise.all([
+    fetch(`${API}/os/${s}/listings`).then(r => r.ok ? r.json() : null).catch(() => null),
+    fetch(`${API}/native/${s}/listings`).then(r => r.ok ? r.json() : null).catch(() => null),
+  ]);
+  listings = mergeListingRows(osr?.listings || [], nr?.listings || []);
+  render(); persistCol();
+}
+function doSell(key: string) {
+  const [ch, id] = key.split(':'); const d = depOf(ch); if (!d) return;
+  import('./sell').then(s => s.openSell(sellItemOf(ch, +id), () => { refreshListings(); }));
+}
+function doCancel(key: string) {
+  const [ch, id] = key.split(':'); const l = lmap().get(ch + ':' + id); const d = depOf(ch); if (!l || !d) return;
+  import('./sell').then(s => s.cancelListing(sellItemOf(ch, +id), l.orderHash!, () => { refreshListings(); }, l.source === 'multisea' ? 'multisea' : 'opensea'));
+}
 function doBuy(key: string) {
-  const [ch, id] = key.split(':'); const l = lmap().get(ch + ':' + id); const d = col.deployments.find((x: any) => x.chain === ch); const it = items.find(x => x.chain === ch && x.id === +id);
-  if (l && d) startBuy({ id: +id, name: it?.name || l.name || '#' + id, img: it?.image || l.image || '', chain: ch, contract: d.address, listing: l }, () => { listings = listings.filter(x => !(x.chain === ch && x.id === +id)); render(); }, () => { listings = listings.filter(x => !(x.chain === ch && x.id === +id)); render(); });
+  const [ch, id] = key.split(':'); const l = lmap().get(ch + ':' + id); const d = depOf(ch); const it = items.find(x => x.chain === ch && x.id === +id);
+  if (!l || !d) return;
+  const gone = () => { listings = listings.filter(x => !(x.chain === ch && x.id === +id)); render(); };
+  if (l.source === 'multisea') { import('./sell').then(s => s.buyNative(sellItemOf(ch, +id), l.orderHash!, gone, gone)); return; }
+  if (!l.orderHash || !l.protocolAddress) return;
+  startBuy({ id: +id, name: it?.name || l.name || '#' + id, img: it?.image || l.image || '', chain: ch, contract: d.address, listing: { orderHash: l.orderHash, protocolAddress: l.protocolAddress } }, gone, gone);
 }
 // NFT card (same layout as Island's item modal): image, owner on this chain, price / Buy, OpenSea links, traits.
 const nftTraits = new Map<string, { type: string; value: string }[]>();
@@ -186,10 +223,10 @@ function openNft(ch: string, id: number) {
   m.innerHTML = `<div class="mbox"><button class="x mx">✕</button><div class="mimg">${nftImg(it.image, it.imageAlt, 768, 768)}</div><div class="minfo">
     <div class="mcol">${esc(col.name)}</div><h2>${esc(it.name || '#' + id)}</h2>${shareBtns(col.slug || slug, col.name)}
     <div data-own>${ownHtml()}</div>
-    <div class="pricebox"><div class="mut">Current price</div><div class="big">${l ? `<img class="cl" src="/logos/${l.chain}.svg" alt=""> ${fmt(l.price)} ${esc(l.currency)}` : '-'}</div>${l && chains[ch]?.openseaSlug ? `<button class="buy big" data-buy="${k}">Buy</button>` : ''}<div class="osls">${osLinks}</div></div>
+    <div class="pricebox"><div class="mut">Current price</div><div class="big">${l ? `<img class="cl" src="/logos/${l.chain}.svg" alt=""> ${fmt(l.price)} ${esc(l.currency)}` : '-'}</div>${itemActs(ch, id, l, 'big')}<div class="osls">${osLinks}</div></div>
     <div class="gh">Traits</div><div class="tgrid" data-traits>${traitsHtml(nftTraits.get(k))}</div>
   </div></div>`;
-  m.addEventListener('click', e => { const el = e.target as HTMLElement; if (el.closest('a.ulink')) return; const bb = el.closest('[data-buy]') as HTMLElement; if (bb) { m.remove(); doBuy(bb.dataset.buy!); return; } if (el === m || el.classList.contains('mx')) m.remove(); });
+  m.addEventListener('click', e => { const el = e.target as HTMLElement; if (el.closest('a.ulink')) return; const sb = el.closest('[data-sell],[data-cancel]') as HTMLElement; if (sb) { m.remove(); sb.dataset.sell ? doSell(sb.dataset.sell) : doCancel(sb.dataset.cancel!); return; } const bb = el.closest('[data-buy]') as HTMLElement; if (bb) { m.remove(); doBuy(bb.dataset.buy!); return; } if (el === m || el.classList.contains('mx')) m.remove(); });
   document.body.appendChild(m);
   if (!chainStatsAt) { const t0 = Date.now(); const iv = setInterval(() => { if (!m.isConnected || Date.now() - t0 > 60_000) return clearInterval(iv); if (chainStatsAt) { clearInterval(iv); const o = m.querySelector('[data-own]'); if (o) o.innerHTML = ownHtml(); } }, 500); }
   if (!nftTraits.has(k)) fetch(`${API}/os/${col.slug || slug}/nft?chain=${encodeURIComponent(ch)}&id=${id}`).then(r => (r.ok ? r.json() : null)).then(j => {
@@ -214,7 +251,11 @@ async function loadCol() {
       await Promise.all([
         loadItems(true),
         fetch(`${API}/os/${slug}/stats`).then(r => r.ok ? r.json() : null).then(j => { if (j) stats = j.stats || {}; }).catch(() => {}),
-        fetch(`${API}/os/${slug}/listings`).then(r => r.ok ? r.json() : null).then(j => { if (j) listings = j.listings || []; }).catch(() => {}),
+        Promise.all([
+          fetch(`${API}/os/${slug}/listings`).then(r => r.ok ? r.json() : null).catch(() => null),
+          fetch(`${API}/native/${slug}/listings`).then(r => r.ok ? r.json() : null).catch(() => null),
+          fetch(`${API}/native/config/${slug}`).then(r => r.ok ? r.json() : null).catch(() => null),
+        ]).then(([osr, nr, cfg]) => { listings = mergeListingRows(osr?.listings || listings, nr?.listings || []); if (cfg) nativeCfg = cfg; }).catch(() => {}),
       ]);
       render(); persistCol(); refreshEditable(); loadLiveCounts(); return;
     }
