@@ -77,6 +77,9 @@
   }
  },
  "collections": [],
+ "pausedChains": {
+  "apechain": "ApeChain has paused bridges"
+ },
  "bridgeDisabled": [
   "claymons-dd97cd"
  ],
