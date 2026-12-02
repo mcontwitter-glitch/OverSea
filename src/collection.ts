@@ -6,7 +6,7 @@ import { applyBridgeFlag, bridgeEnabled } from './bridgeflag';
 import './style.css';
 import CFG from '../config/collections.json';
 import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient } from './wallet';
-import { navHtml, bindNav, media , ethUsdRate, usdRates, type UsdRates, mcapUsd, mcapStatHtml } from './shell';
+import { navHtml, bindNav, media , usdRates, type UsdRates, mcapFromFloor, mcapStatHtml, priceInEth, usdTitle } from './shell';
 import { anyOffersLive, loadOffers, offerStatHtml, bestOfferOn, myOpenOffers, openMakeOffer, openAccept, openCancel, offerUsd, type OffersPayload, type Offer } from './offers';
 import { openEdit, linksHtml } from './edit';
 import { openFounder, isFounder, founderBtn } from './founder';
@@ -189,13 +189,16 @@ async function loadLiveListings() {
   if (listingsInflight) return listingsInflight;
   listingsInflight = (async () => {
     try {
+      if (!rates) rates = await usdRates().catch(() => rates);
       const reqs = listingsReq || Promise.all([fetch(`${API}/os/${COL.slug}/listings`).catch(() => null), fetch(`${API}/native/${COL.slug}/listings`).catch(() => null)]);
       listingsReq = null;
       const [osr, nr] = await reqs;
       const os: Listing[] = osr?.ok ? (await osr.json()).listings || [] : []; const nat: Listing[] = nr?.ok ? (await nr.json()).listings || [] : [];
-      const rate: Record<string, number> = {}; listings.forEach(l => { if (l.priceEth && l.price) rate[l.currency] = l.priceEth / l.price; });
-      if (rates?.ETH) for (const [c, v] of Object.entries(rates)) if (v && c !== 'ETH') rate[c] ??= v / rates.ETH;
-      const eth = (l: Listing) => ({ ...l, priceEth: /^W?ETH$/.test(l.currency) ? l.price : rate[l.currency] ? l.price * rate[l.currency] : null });
+      // Live APE/BNB/ETH USD first; snapshot listing ratios only for unknown currencies.
+      const rate: Record<string, number> = {};
+      if (rates?.ETH) for (const [c, v] of Object.entries(rates)) if (typeof v === 'number' && v > 0 && c !== 'ETH' && c !== 'SOL') rate[c] = v / rates.ETH;
+      listings.forEach(l => { if (l.priceEth && l.price && rate[l.currency] == null) rate[l.currency] = l.priceEth / l.price; });
+      const eth = (l: Listing) => ({ ...l, priceEth: priceInEth(l.price, l.currency, rates) ?? (rate[l.currency] ? l.price * rate[l.currency] : /^W?ETH$/.test(l.currency) ? l.price : null) });
       // OpenSea (live, else static snapshot) + MultiSea native listings; cheapest per item wins.
       fillMap([...(os.length ? os : listings).map(l => eth({ ...l, source: 'opensea' as const })), ...nat.map(l => eth({ ...l, source: 'multisea' as const }))]);
       ordById.forEach((o, id) => { if (o.priceSats != null) addOrdListing(id, o); });
@@ -275,7 +278,7 @@ try { Object.keys(localStorage).filter(k => /sort/i.test(k)).forEach(k => localS
 if (params.has('sort')) { params.delete('sort'); history.replaceState(null, '', location.pathname + (params.toString() ? '?' + params : '') + location.hash); }
 const st = { tab: 'items', chains: new Set<string>(), traits: new Map<string, Set<string>>(), sort: 'price-asc', q: '', status: 'all', limit: 60, sidebar: window.innerWidth > 900 };
 
-let rates: UsdRates | null = null; usdRates().then(r => { if (r.ETH || r.APE) { rates = r; ordById.forEach((o, id) => { if (o.priceSats != null) addOrdListing(id, o); }); render(); } });
+let rates: UsdRates | null = null; usdRates().then(r => { if (r.ETH || r.APE) { rates = r; refreshListingEth(); ordById.forEach((o, id) => { if (o.priceSats != null) addOrdListing(id, o); }); render(); } });
 // "≈ $9.32" from the listing's own currency (APE converts from APE); falls back to the ETH equivalent.
 const usdOf = (l: Listing) => { if (l.currency === 'BTC') return btcUsdR ? l.price * btcUsdR : null; if (!rates) return null; const c = l.currency.replace(/^W/, ''); const r = (rates as any)[c]; const v = r ? l.price * r : l.priceEth != null && rates.ETH ? l.priceEth * rates.ETH : null; return v == null ? null : v; };
 const usdTxt = (v: number) => '$' + v.toLocaleString(undefined, { minimumFractionDigits: v < 1000 ? 2 : 0, maximumFractionDigits: v < 1000 ? 2 : 0 });
@@ -292,10 +295,14 @@ function myOffersBar() {
   return `<div class="cabar"><span>Your collection offers: ${mine.map(o => `${logo(o.chain)} ${fmt(Number(o.pricePerItem) / 1e18)} ${esc(chains[o.chain]?.native || '')} × ${o.remaining}${Number(o.expiry) <= now ? ' (expired)' : ''}`).join(' · ')}</span>${mine.map(o => `<button class="obtn sm" data-canceloffer="${o.chain}:${o.id}">${Number(o.expiry) <= now ? 'Claim refund' : 'Cancel offer'}</button>`).join('')}</div>`;
 }
 const srcBadge = (l: Listing) => l.source === 'multisea' ? ' <span class="src ms" title="Listed on MultiSea">MultiSea</span>' : ' <span class="src os" title="Listed on OpenSea">OpenSea</span>';
-const usd = (l: Listing) => { const v = usdOf(l); return v == null ? '' : ` <span class="usd">≈ ${usdTxt(v)}</span>`; };
-let liveUsd: number | null = null; ethUsdRate().then(r => { if (r && !findEthUsd(summary)) { liveUsd = r; document.querySelectorAll('.mcap b').forEach(e => e.textContent = mcapUsd(summary?.floor?.priceEth ?? null, COL.supply, r)); } });
-function findEthUsd(o: any): number | null { if (!o || typeof o !== 'object') return null; if (typeof o.ethUsd === 'number') return o.ethUsd; for (const v of Object.values(o)) { const r = findEthUsd(v); if (r) return r; } return null; }
-function mcapStat(floorEth: number | null | undefined, supply: number, usd: number | null) { return mcapStatHtml(mcapUsd(floorEth, supply, usd)); }
+const usd = (l: Listing) => { const v = usdOf(l); return v == null ? '' : ` <span class="usd"${usdTitle(rates) ? ` title="${usdTitle(rates)}"` : ''}>≈ ${usdTxt(v)}</span>`; };
+function refreshListingEth() {
+  if (!rates) return;
+  listMap.forEach((l, id) => {
+    const pe = priceInEth(l.price, l.currency, rates);
+    if (pe != null) listMap.set(id, { ...l, priceEth: pe });
+  });
+}
 function header() {
   const pc = summary?.perChain || {};
   const vol: Record<string, number> = { ...(summary?.volume || {}) }; if (primVol) for (const [c, v] of Object.entries(primVol)) if (v > 0) vol[c] = (vol[c] || 0) + v;
@@ -322,7 +329,7 @@ function header() {
       <div class="stat tip"><b>${summary ? Math.max(1, summary.owners - holderCut).toLocaleString() : '-'}</b><span>Owners ⓘ</span><div class="tipbox">${deployedChains.map(c => `<div class="tipr">${logo(c)}<span>${chains[c].name}</span><b>${pc[c]?.ok ? pc[c].holders : '-'}</b></div>`).join('')}<div class="tipnote">Unique across chains, vault/escrow excluded${holderCut ? ', wallets linked to one profile counted once' : ''}</div></div></div>
       <div class="stat"><b>${listedPct}</b><span>Listed</span></div>
       ${offerStatHtml(offerData.best, st.chains.size === 1 ? [...st.chains][0] : null, offerRates, COL.deployments)}
-      ${mcapStat(fl?.priceEth ?? (fl && /^W?ETH$/.test(fl.currency) ? fl.price : null), COL.supply, findEthUsd(summary) ?? liveUsd)}
+      ${mcapStatHtml(mcapFromFloor(fl?.price ?? null, fl?.currency ?? null, COL.supply, rates))}
     </div>
   </div>
   <div class="descrow"><p class="desc">${esc(ovr.description || COL.description)}</p><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>

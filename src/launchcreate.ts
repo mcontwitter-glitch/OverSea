@@ -8,7 +8,7 @@ import { merkle, parseAllowlist, setPhasesCalldata, thirdwebClaimConditions, onc
 import { holderCollections, snapshotHolders, srcLabel, snapNote, type HolderSrc, type HolderCol, type HolderSnap } from './lpholders';
 import { encodeAbiParameters } from 'viem';
 import { checkApi, onWallet, wallet, openConnect, apiFeatures, apiReachable, API_DOWN_MSG } from './wallet';
-import { navHtml, bindNav, esc, usdRates, type UsdRates } from './shell';
+import { navHtml, bindNav, esc, usdRates, type UsdRates, unitRate } from './shell';
 import { api, getSession, errMsg } from './auth';
 import { uploadHtml, addMedia, clearMedia, loadCsv, downloadTemplate, uploadProblem, usingUpload, pinAll, media, ph as phd, setPlaceholder, placeholderHtml, pinPlaceholder, agentMediaProblem, agentPin, death, setDeath, deathHtml, pinDeath, DEATH_RE, pinJson, pinningReady, onchainMediaProblem, ONCHAIN_MAX } from './lpmedia';
 import { estimateCosts, costHtml, hubChain, fmtBytes } from './onchainart';
@@ -88,7 +88,7 @@ const priceOn = (p: PhaseIn, k: string) => (isMc() && NON_ETH(k) ? p.prices?.[k]
 let rates: UsdRates | null = null; let ratesErr = false;
 usdRates().then(r => { rates = r; ratesErr = !r.ETH || !r.APE || !r.BNB; syncUsd(); if (st.step === 3 || st.step === 5) render(); });
 const plain = (x: number) => { if (!x) return '0'; const d = Math.min(18, Math.max(0, 5 - Math.floor(Math.log10(x)))); const v = x.toFixed(d); return d ? v.replace(/0+$/, '').replace(/\.$/, '') : v; };
-const toNative = (usd: string, sym: string) => { const r = rates?.[sym as keyof UsdRates]; return usd === '' || !(+usd >= 0) ? '' : +usd === 0 ? '0' : r ? plain(+usd / r) : ''; };
+const toNative = (usd: string, sym: string) => { const r = unitRate(sym, rates); return usd === '' || !(+usd >= 0) ? '' : +usd === 0 ? '0' : r ? plain(+usd / r) : ''; };
 function syncUsd(p?: PhaseIn) { if (!isMc()) return; for (const q of p ? [p] : st.phases) { const u = q.usd ?? ''; q.price = toNative(u, 'ETH'); q.prices = Object.fromEntries(Object.keys(st.chains).filter(NON_ETH).map(k => [k, toNative(u, chains[k].native)])); if (solOn()) q.prices.solana = toNative(u, 'SOL'); } save(); }
 const solOn = () => SOLANA_ON && isMc() && !!st.solana; // Solana: last chain, multichain drops only
 const convLine = (p: PhaseIn) => { const u = p.usd ?? ''; if (u === '' || !(+u >= 0)) return 'Enter a price in USD; 0 = free mint.'; if (+u === 0) return 'Free mint on every chain.'; if (ratesErr) return '<span class="err">Couldn\'t load live prices. Refresh to try again.</span>'; if (!rates) return 'Loading live prices…'; return '≈ ' + [...new Set([...Object.keys(st.chains).map(k => chains[k].native), ...(solOn() ? ['SOL'] : [])])].map(n => `${toNative(u, n)} ${esc(n)}`).join(' · ') + ' <span class="mut">(live rate, locked at submit)</span>'; };

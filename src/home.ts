@@ -1,7 +1,7 @@
 import AV from './assetv.json';
 import CFG from '../config/collections.json';
 import { checkApi, onApiUp, onWallet, API, apiReady } from './wallet';
-import { navHtml, bindNav, esc, media , ethUsdRate, mcapUsd, mcapStatHtml, priceInEth, bestFloor } from './shell';
+import { navHtml, bindNav, esc, media , usdRates, mcapFromFloor, bestFloor, volumeText } from './shell';
 import { SOLANA_ON, SOL_SOON, onSolanaFlag } from './solflag';
 import { getHomeCache, putHomeCache } from './colcache';
 const app = document.getElementById('app')!;
@@ -14,7 +14,7 @@ async function staticCards() {
   return Promise.all(CFG.collections.map(async c => {
     const s = sums[c.slug] = await fetch(`/data/${c.slug}/summary.json`).then(r => r.json()).catch(() => null);
     const vol = s?.volume && Object.keys(s.volume).length ? Object.entries(s.volume).map(([k, v]) => `${fmt(v as number)} ${k}`).join(' + ') : '-';
-    return { slug: c.slug, name: c.name, description: c.description, logo: c.logo || `/img/${c.slug}/s/1.webp`, banner: c.banner || undefined, thumb: `/img/${c.slug}/s/${Math.min(2396, c.idEnd)}.webp`, chains: c.deployments.map(d => d.chain), floor: s?.floor ? `${fmt(s.floor.priceEth ?? s.floor.price)} ETH` : '-', mcap: mcapUsd(s?.floor ? (s.floor.priceEth ?? s.floor.price) : null, c.supply, JSON.stringify(s ?? {}).match(/"ethUsd":([\d.]+)/)?.[1] ? +JSON.stringify(s).match(/"ethUsd":([\d.]+)/)![1] : await ethUsdRate()), volume: vol, owners: s ? s.owners.toLocaleString() : '-', featured: c.slug === CFG.default } as Card;
+    return { slug: c.slug, name: c.name, description: c.description, logo: c.logo || `/img/${c.slug}/s/1.webp`, banner: c.banner || undefined, thumb: `/img/${c.slug}/s/${Math.min(2396, c.idEnd)}.webp`, chains: c.deployments.map(d => d.chain), floor: s?.floor ? `${fmt(s.floor.price)} ${s.floor.currency || 'ETH'}` : '-', mcap: mcapFromFloor(s?.floor?.price ?? null, s?.floor?.currency || 'ETH', c.supply, await usdRates()), volume: vol, owners: s ? s.owners.toLocaleString() : '-', featured: c.slug === CFG.default } as Card;
   }));
 }
 // After first paint: live floor (OpenSea + MultiSea native listings, as on the collection page), and for launchpad drops
@@ -31,18 +31,17 @@ async function liveStatic() {
     if (prim) card.volume = DS.volText(DS.addVol(prim, s.volume || {}));
     if (holders) card.owners = holders.toLocaleString();
     if (osr || nr) {
-      const eth = (l: any) => /^W?ETH$/.test(l.currency) ? l.price : s.rates?.[l.currency]?.eth ? l.price * s.rates[l.currency].eth : null;
+      const rates = await usdRates();
       const os = osr?.listings || [];
-      const px = [...os, ...(nr?.listings || [])].map(eth).filter((x: number | null): x is number => x != null && x > 0);
-      if (!os.length && s.floor) px.push(s.floor.priceEth ?? s.floor.price);
-      const f = px.length ? Math.min(...px) : null;
-      card.floor = f ? `${fmt(f)} ETH` : '-';
-      card.mcap = mcapUsd(f, c.supply, findUsd(s) ?? await ethUsdRate());
+      const all = [...os, ...(nr?.listings || [])];
+      if (!os.length && s.floor) all.push(s.floor);
+      const fl = bestFloor(all, rates);
+      card.floor = fl ? `${fmt(fl.price)} ${fl.currency}` : (card.floor || '-');
+      card.mcap = mcapFromFloor(fl?.price ?? null, fl?.currency ?? null, c.supply, rates);
     }
   }));
   render();
 }
-const findUsd = (s: any): number | null => { const m = JSON.stringify(s ?? {}).match(/"ethUsd":([\d.]+)/); return m ? +m[1] : null; };
 const tnum = (x?: string) => { const m = (x || '').replace(/[$,]/g, '').match(/[\d.]+/); return m ? +m[0] : -1; };
 const SORTS = [['featured', 'Featured'], ['volume', 'Volume'], ['floor', 'Floor'], ['newest', 'Newest']];
 let q = '', sort = 'featured', showAll = false, chain = new URLSearchParams(location.search).get('chain') || ''; const LIMIT = 10;
@@ -130,14 +129,14 @@ function applyHomeSnap(snap: { cards: Card[] } | null) {
 async function fillDynCard(c: Card, sj: any, lj: any) {
   const s = sj?.stats || {}; const v = Object.values(s) as any[];
   c.owners = v.length ? v.reduce((a, x) => a + (x.num_owners || 0), 0).toLocaleString() : (c.owners || '-');
-  const vol = v.reduce((a, x) => a + (x.volume || 0), 0); if (v.length) c.volume = fmt(vol) + ' ETH';
-  const usd = await ethUsdRate();
-  const fromList = bestFloor(lj?.listings || [], usd);
+  const rates = await usdRates();
+  const vol = volumeText(v, rates); if (v.length) c.volume = vol.text;
+  const fromList = bestFloor(lj?.listings || [], rates);
   const fromStats = v.map(x => ({ price: x.floor_price, currency: x.floor_price_symbol || '' })).filter(x => x.price > 0 && x.currency);
-  const fl = fromList || bestFloor(fromStats, usd);
-  if (fl) c.floor = /^W?ETH$/i.test(fl.currency) ? `${fmt(fl.price)} ETH` : `${fmt(fl.price)} ${fl.currency}`;
+  const fl = fromList || bestFloor(fromStats, rates);
+  if (fl) c.floor = `${fmt(fl.price)} ${fl.currency}`;
   else if (!c.floor) c.floor = '-';
-  c.mcap = mcapUsd(fl?.priceEth, c.supply || 0, usd);
+  c.mcap = mcapFromFloor(fl?.price ?? null, fl?.currency ?? null, c.supply || 0, rates);
 }
 bindNav();
 cards = await staticCards();

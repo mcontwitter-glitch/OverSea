@@ -4,9 +4,10 @@
 // Robinhood is not on Insight and its RPCs refuse wide eth_getLogs, so there we read balanceOf of the static ERC-721
 // collections deployed on Robinhood (one multicall). Also the USD value of the coins + tokens in each Island's 5 wallets
 // (Multicall3 getEthBalance + ERC-20 balanceOf per chain; token list = src/islandkit.ts ISLAND_TOKENS, keep in sync;
-// prices from CoinGecko like the site). Kept in KV for 10 min (1 min if a chain failed), edge-cached 60 s in front.
+// prices from the shared live rates module). Kept in KV for 5 min (1 min if a chain failed), edge-cached 60 s in front.
 import { concat, encodeAbiParameters, getContractAddress, encodeFunctionData, decodeFunctionResult, parseAbi, keccak256 } from 'viem';
 import IW from '../../config/island-wallet.json';
+import { getRates } from './rates.js';
 const INSIGHT = 'https://insight.thirdweb.com';
 const INSIGHT_CHAINS = ['base', 'ethereum', 'apechain', 'bnb'];
 const REG = '0x000000006551c19487814612e58FE06813775758', PROXY = '0x55266d75D1a14E4572138116aF39863Ed6596E7F', Z = '0x' + '0'.repeat(64);
@@ -72,17 +73,7 @@ export function makeIslandNfts({ CFG, chains, lc, rpcFanout, cached }) {
     }
     return out;
   }
-  // CoinGecko (same as the site) first; it often refuses Cloudflare Worker IPs, so Coinbase spot prices are the fallback.
-  async function rates() {
-    const ok = r => r.ETH && r.APE && r.BNB;
-    try {
-      const j = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=ethereum,apecoin,binancecoin&vs_currencies=usd', { headers: { accept: 'application/json', 'user-agent': 'multisea-api' }, signal: AbortSignal.timeout(8000) }).then(r => r.json());
-      const r = { USD: 1, ETH: j?.ethereum?.usd, APE: j?.apecoin?.usd, BNB: j?.binancecoin?.usd }; if (ok(r)) return r;
-    } catch {}
-    const cb = async s => +(await fetch(`https://api.coinbase.com/v2/prices/${s}-USD/spot`, { headers: { 'user-agent': 'multisea-api' }, signal: AbortSignal.timeout(8000) }).then(r => r.json()))?.data?.amount || null;
-    const [ETH, APE, BNB] = await Promise.all(['ETH', 'APE', 'BNB'].map(s => cb(s).catch(() => null)));
-    const r = { USD: 1, ETH, APE, BNB }; if (!ok(r)) throw new Error('rates'); return r;
-  }
+  async function rates(env) { return getRates(env); }
   /** USD of native + listed ERC-20s in each wallet on chain k (array aligned with addrs). */
   async function usdOn(k, addrs, px) {
     const toks = TOKENS[k] || [];
@@ -92,7 +83,7 @@ export function makeIslandNfts({ CFG, chains, lc, rpcFanout, cached }) {
   }
   async function build(env) {
     const counts = Object.fromEntries(ids.map(i => [i, 0])); const usd = Object.fromEntries(ids.map(i => [i, 0])); const failed = [];
-    const px = await rates().catch(e => { failed.push('prices'); console.warn('island usd rates', e?.message); return null; });
+    const px = await rates(env).catch(e => { failed.push('prices'); console.warn('island usd rates', e?.message); return null; });
     await Promise.all(deps.map(async d => {
       const k = d.chain, drop = lc(d.address); const legacy = ids.map(i => tba(chains[k].chainId, drop, i)); const neu = ids.map(iw2);
       const addrs = [...legacy, ...neu], idOf = a => ids[addrs.indexOf(a) % ids.length];
@@ -110,10 +101,10 @@ export function makeIslandNfts({ CFG, chains, lc, rpcFanout, cached }) {
     }));
     return { counts: Object.fromEntries(Object.entries(counts).filter(([, v]) => v > 0)), usd: px ? Object.fromEntries(Object.entries(usd).filter(([, v]) => v >= 0.005).map(([i, v]) => [i, Math.round(v * 100) / 100])) : {}, failed, at: Math.floor(Date.now() / 1000) };
   }
-  // KV copy 'cache:island-wallets:v4' (1h expiry) + 60s edge copy. A stale KV copy is served at once and rebuilt in the
-  // background (was: rebuilt inline, ~5s on a cold edge). The */5 cron keeps it warm (warm()).
-  const KK = 'cache:island-wallets:v4', EDGE = () => new Request('https://cache.multisea/island-wallet-nfts:v4');
-  const isStale = (v, now) => now - v.at > (v.failed?.length ? 60 : 600);
+  // KV copy 'cache:island-wallets:v5' (1h expiry, considered stale after 5 min so APE/USD moves quickly) + 60s edge copy.
+  // A stale KV copy is served at once and rebuilt in the background. The */5 cron keeps it warm (warm()).
+  const KK = 'cache:island-wallets:v5', EDGE = () => new Request('https://cache.multisea/island-wallet-nfts:v5');
+  const isStale = (v, now) => now - v.at > (v.failed?.length ? 60 : 300);
   let rebuilding = null;
   async function rebuild(env) {
     if (rebuilding) return rebuilding;

@@ -30,6 +30,7 @@ import { solAllowed, solFanout, solRpcError } from './solrpc.js';
 import { corsHeaders } from './cors.js';
 import { makeLzLegs } from './lzlegs.js';
 import { makeIslandNfts } from './islandnfts.js';
+import { handleRates } from './rates.js';
 import { makeSolMeta } from './solmeta.js';
 import { handleOnchainUri } from './onchainuri.js';
 import { edgeTtl, edgeCacheKey, floodBlock } from './flood.js';
@@ -500,6 +501,7 @@ let _growth; const growth = () => (_growth ??= makeGrowth({ CFG, chains, lc, bad
 // ---------- router ----------
 async function handle(req, env, url, ctx) {
   const p = url.pathname.split('/').filter(Boolean); const M = req.method;
+  { const rr = await handleRates(req, env, url); if (rr) return rr; }
   if (p[0] === 's' || (p[0] === 'r' && p.length === 2)) { const r = await makeShare({ getCollection, STATIC, osStats, cached })(req, env, url, p, ctx); if (r) return r; }
   const body = async () => { const b = await req.json().catch(() => null); if (!b || typeof b !== 'object') bad('invalid JSON'); return b; };
 

@@ -5,7 +5,7 @@ import ART from '../config/collection-offers-artifact.json';
 import { API, readClient, wallet, openConnect, overlay, vchain, ensureChain, friendly, esc } from './wallet';
 import { preflight, assertSendable } from './txgas';
 import { EXPIRY } from './seaorder';
-import { usdRates, type UsdRates } from './shell';
+import { usdRates, type UsdRates, type UsdPx } from './shell';
 const logo = (k: string, cls = 'cl') => `<img class="${cls}" src="/logos/${k}.svg" alt="">`;
 
 const chains = CFG.chains as Record<string, { name: string; native: string; chainId: number; explorer: string }>;
@@ -33,7 +33,7 @@ export const anyOffersLive = (deployments: { chain: string }[]) => offerChainsOf
 
 const fmt = (w: bigint) => (+formatUnits(w, 18)).toLocaleString(undefined, { maximumFractionDigits: 6 });
 const fmtUsd = (n: number) => '$' + n.toLocaleString(undefined, { minimumFractionDigits: n < 1000 ? 2 : 0, maximumFractionDigits: n < 1000 ? 2 : 0 });
-export const pxKey = (native: string): keyof UsdRates => (native === 'APE' || native === 'BNB' ? native : 'ETH');
+export const pxKey = (native: string): keyof UsdPx => (native === 'APE' || native === 'BNB' ? native : 'ETH');
 export const offerUsd = (o: Offer, rates: UsdRates | null | undefined) => {
   const px = rates?.[pxKey(chains[o.chain]?.native)] || 0;
   if (!px) return null;

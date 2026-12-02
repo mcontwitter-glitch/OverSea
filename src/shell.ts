@@ -59,35 +59,55 @@ export function bindNav(onDisconnect?: () => void) {
 export const soon = (what = 'This') => `<div class="soon">${esc(what)} couldn't reach the MultiSea API. Check ad-blockers or privacy extensions (allow api.multisea.io) and your connection. <a href="" onclick="location.reload();return false">Retry</a></div>`;
 export { apiReady };
 
-// Live USD rates (CoinGecko), shared by market cap and listing prices; cached 10 min in sessionStorage.
-export type UsdRates = { ETH: number | null; APE: number | null; BNB: number | null; SOL?: number | null };
-let _ur: Promise<UsdRates> | null = null;
-export function usdRates(): Promise<UsdRates> {
-  return _ur ??= (async () => {
-    try { const c = JSON.parse(sessionStorage.getItem('multisea-usd2') || 'null'); if (c && Date.now() - c.t < 600_000) return c.r; } catch {}
-    const r: UsdRates = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=ethereum,apecoin,binancecoin,solana&vs_currencies=usd').then(r => r.json())
-      .then(j => ({ ETH: j?.ethereum?.usd || null, APE: j?.apecoin?.usd || null, BNB: j?.binancecoin?.usd || null, SOL: j?.solana?.usd || null })).catch(() => ({ ETH: null, APE: null, BNB: null, SOL: null }));
-    if (r.ETH) try { sessionStorage.setItem('multisea-usd2', JSON.stringify({ t: Date.now(), r })); } catch {}
-    return r;
-  })();
-}
-export function ethUsdRate(): Promise<number | null> { return usdRates().then(r => r.ETH); }
-const STABLE = /^(USD[CGT]|DAI)$/i;
-/** ETH amount for a listing price. USDG/USDC/USDT/DAI are treated as $1. */
-export function priceInEth(price: number, currency: string, ethUsd?: number | null): number | null {
-  if (!(price > 0)) return null;
-  if (/^W?ETH$/i.test(currency)) return price;
-  if (STABLE.test(currency) && ethUsd) return price / ethUsd;
+// Live USD rates: Worker /rates (CoinGecko, Coinbase fallback), then the same sources from the browser.
+// Cached 5 min in sessionStorage. A last-good cached copy is reused if every fetch fails (marked stale).
+export { type UsdPx, type UsdRates, USD_CACHE_MS, unitRate, priceInUsd, priceInEth, bestFloor, mcapUsd, mcapFromFloor, volumeText, usdTitle } from './usd';
+import { type UsdRates, USD_CACHE_MS } from './usd';
+const CACHE_KEY = 'multisea-usd3';
+let _ur: { t: number; p: Promise<UsdRates> } | null = null;
+
+function readUsdCache(maxAge: number): { t: number; r: UsdRates } | null {
+  try {
+    const c = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
+    if (c?.r && typeof c.t === 'number' && Date.now() - c.t < maxAge) return c;
+  } catch {}
   return null;
 }
-export function bestFloor<T extends { price: number; currency: string }>(listings: T[], ethUsd?: number | null): (T & { priceEth: number }) | null {
-  let best: (T & { priceEth: number }) | null = null;
-  for (const l of listings) {
-    const priceEth = priceInEth(l.price, l.currency, ethUsd);
-    if (priceEth == null) continue;
-    if (!best || priceEth < best.priceEth) best = { ...l, priceEth };
-  }
-  return best;
+
+async function pullUsdRates(): Promise<UsdRates | null> {
+  try {
+    const j = await fetch(`${API}/rates`).then(r => r.ok ? r.json() : null);
+    if (j?.ETH > 0 && j?.APE > 0) return { ETH: j.ETH, APE: j.APE, BNB: j.BNB || null, SOL: j.SOL || null, at: j.at, source: j.source, stale: !!j.stale };
+  } catch {}
+  try {
+    const j = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=ethereum,apecoin,binancecoin,solana&vs_currencies=usd').then(r => r.json());
+    const r: UsdRates = { ETH: j?.ethereum?.usd || null, APE: j?.apecoin?.usd || null, BNB: j?.binancecoin?.usd || null, SOL: j?.solana?.usd || null, source: 'coingecko' };
+    if (r.ETH && r.APE) return r;
+  } catch {}
+  try {
+    const cb = async (s: string) => +(await fetch(`https://api.coinbase.com/v2/prices/${s}-USD/spot`).then(r => r.json()))?.data?.amount || null;
+    const [ETH, APE, BNB, SOL] = await Promise.all(['ETH', 'APE', 'BNB', 'SOL'].map(s => cb(s).catch(() => null)));
+    if (ETH && APE) return { ETH, APE, BNB, SOL, source: 'coinbase' };
+  } catch {}
+  return null;
 }
-export function mcapUsd(floorEth: number | null | undefined, supply: number, usd: number | null | undefined) { return floorEth && supply && usd ? '$' + Math.round(floorEth * supply * usd).toLocaleString() : '-'; }
+
+export function usdRates(): Promise<UsdRates> {
+  if (_ur && Date.now() - _ur.t < USD_CACHE_MS) return _ur.p;
+  const p = (async () => {
+    const fresh = readUsdCache(USD_CACHE_MS);
+    if (fresh) return { ...fresh.r, stale: !!fresh.r.stale };
+    const r = await pullUsdRates();
+    if (r && r.ETH && r.APE) {
+      try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), r })); } catch {}
+      return r;
+    }
+    const old = readUsdCache(Number.POSITIVE_INFINITY);
+    if (old) return { ...old.r, stale: true };
+    return { ETH: null, APE: null, BNB: null, SOL: null, stale: true };
+  })();
+  _ur = { t: Date.now(), p };
+  return p;
+}
+export function ethUsdRate(): Promise<number | null> { return usdRates().then(r => r.ETH); }
 export const mcapStatHtml = (v: string) => `<div class="stat tip mcap"><b>${v}</b><span>Market cap ⓘ</span><div class="tipbox"><div class="tipnote">Floor price × total supply</div></div></div>`;

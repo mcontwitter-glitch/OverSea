@@ -13,7 +13,7 @@ export type ColSnap = { at: number; collection?: any; stats?: Record<string, any
 export type HomeSnap = { at: number; cards: any[] };
 
 export const colCacheKey = (slug: string) => 'ms:col:' + slug;
-export const HOME_CACHE_KEY = 'ms:home:v1';
+export const HOME_CACHE_KEY = 'ms:home:v2';
 
 function readIdx(): Idx { try { return JSON.parse(localStorage.getItem(IDX) || '[]'); } catch { return []; } }
 function writeIdx(x: Idx) { try { localStorage.setItem(IDX, JSON.stringify(x)); } catch {} }

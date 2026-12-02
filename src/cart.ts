@@ -21,7 +21,7 @@ export async function openSweep(all: CartItem[], colName: string) {
   m.querySelector('.wbox')!.classList.add('wide');
   const body = m.querySelector('.bbody') as HTMLElement;
   const pick = () => all.filter(l => st.on.has(l.chain)).sort((a, b) => usdOf(a) - usdOf(b)).slice(0, st.n);
-  const usdOf = (l: CartItem) => l.price * (rateOf(rates, l.chain) || 1);
+  const usdOf = (l: CartItem) => { const r = rateOf(rates, l.chain); return r ? l.price * r : Number.POSITIVE_INFINITY; };
   body.innerHTML = `<div class="swrow"><label>Items<input class="swn" type="number" min="1" max="${all.length}" value="${st.n}"></label><input class="swr" type="range" min="1" max="${Math.max(1, Math.min(50, all.length))}" value="${st.n}"><span class="mut small">${all.length} listed</span></div>
     <div class="pills">${byChain.map(k => `<button class="pill on" data-swc="${k}">${logo(k)} ${esc(chains[k].name)}</button>`).join('')}</div><div class="swout"></div>`;
   const out = body.querySelector('.swout') as HTMLElement;
