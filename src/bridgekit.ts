@@ -5,7 +5,8 @@ import { esc } from './shell';
 import { imageSrc } from './datauri';
 import { chainPicker } from './chainpick';
 import { SOLANA_ON, SOL_SOON, onSolanaFlag } from './solflag';
-export type BCfg = { network: string; mode: string; feeWallet: string; supportedChains: number; lzGas: number; tiers?: { min: number; max: number; eth: string; label?: string }[];
+import { chainPaused } from './bridgeflag';
+export type BCfg = { network: string; mode: string; feeWallet: string; supportedChains: number; lzGas: number; pausedChains?: Record<string, string>; tiers?: { min: number; max: number; eth: string; label?: string }[];
   chains: Record<string, { name: string; chainId: number; eid: number; rpc: string; explorer: string; factory: string | null; logo: string; native?: string; lzScan?: string }>;
   collections: { id: string; slug: string; mirrorsSlug: string; name: string; native: string; contracts: Record<string, Address>; escrows: Record<string, Address>; img: string; fromBlock: Record<string, number>; kind?: 'omni'; cid?: `0x${string}`; supply?: number }[] };
 let cfgP: Promise<BCfg | null> | null = null;
@@ -94,7 +95,14 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
   const keys = (i: number) => [...Object.keys(cols[i].contracts), ...(solOk[i] ? ['solana'] : [])];
   const isSol = (k: string) => k === 'solana';
   const solMe = () => SW?.solWallet.pubkey?.toBase58() || '';
-  const s: St = { col: 0, from: keys(0)[0], to: keys(0)[1], ids: [], loading: false, sel: null, recip: '', quote: null, status: '', cls: 'mut', busy: false, link: '', solAddr: '', block: '' };
+  const pauseOf = (k: string) => chainPaused(k, cfg0);
+  const pickPair = (i: number) => {
+    const open = keys(i).filter(k => !pauseOf(k));
+    const from = open[0] || keys(i)[0];
+    const to = open.find(k => k !== from) || keys(i).find(k => k !== from) || keys(i)[1];
+    return { from, to };
+  };
+  const s: St = { col: 0, ...pickPair(0), ids: [], loading: false, sel: null, recip: '', quote: null, status: '', cls: 'mut', busy: false, link: '', solAddr: '', block: '' };
   const C = () => cols[s.col];
   // Images: the same sources as the collection page. Logo from /collections/:slug; each owned token's image from the
   // profile endpoint /wallet/:addr/nfts (OpenSea-enriched), falling back to the collection items feed. `img` (omni drops) still wins.
@@ -186,16 +194,19 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     } catch (e: any) { D.cls[guid] = 'err'; D.msg[guid] = esc(/reject|denied|cancel/i.test(e?.message || '') ? 'Rejected in wallet.' : (e?.message || String(e))); D.busy = ''; draw(); }
   }
   const N = () => sym(cfg.chains[s.from]);
-  const chainOpt = (sel: string, other: string) => keys(s.col).map(k => `<option value="${k}" ${k === sel ? 'selected' : ''} ${k === other ? 'disabled' : ''}>${esc(cfg.chains[k].name)}</option>`).join('');
+  const chainOpt = (sel: string, other: string) => keys(s.col).map(k => { const why = pauseOf(k); return `<option value="${k}" ${k === sel ? 'selected' : ''} ${k === other || why ? 'disabled' : ''}>${esc(cfg.chains[k].name)}${why ? ' — ' + esc(why) : ''}</option>`; }).join('');
   const lg = (k: string) => `<img class="cl" src="/logos/${cfg.chains[k].logo}.svg" alt="">`;
   function draw() {
     const q = s.quote; const tot = q ? q.p + q.lz : 0n;
+    const pauseBtn = pauseOf(s.from) || pauseOf(s.to);
+    const pauseNotes = [...new Set(keys(s.col).map(pauseOf).filter(Boolean))];
     el.innerHTML = `<div class="bridge">
      <div class="bhead"><div><h2>Bridge</h2><p class="mut">Move an NFT between chains. It's locked in the escrow contract on the source chain and released from the escrow on the destination by a LayerZero v2 message.</p></div><span class="tnet">${esc(cfg.network)}${cfg.mode === 'fork' ? ' · preview' : ''}</span></div>
      ${cols.length > 1 ? `<label class="bl">Collection<select data-k="col">${cols.map((c, i) => `<option value="${i}" ${i === s.col ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : `<div class="bcol">${logoImg() ? `<img src="${esc(logoImg())}" alt="">` : ''}<b>${esc(C().name)}</b><span class="mut small">${keys(s.col).length} chains</span></div>`}
      <div class="bft"><label class="bl">From<div class="bsel">${lg(s.from)}<select data-k="from">${chainOpt(s.from, s.to)}</select></div></label>
       <button class="bswap" data-act="swap" title="Swap" aria-label="Swap chains">⇄</button>
       <label class="bl">To<div class="bsel">${lg(s.to)}<select data-k="to">${chainOpt(s.to, s.from)}</select></div></label></div>
+     ${pauseNotes.map(m => `<p class="msg warn">${esc(m)}</p>`).join('')}
      ${SOLANA_ON ? '' : `<p class="mut small solsoon"><img class="cl" src="/logos/solana.svg" alt=""> ${SOL_SOON}</p>`}
      <div class="gh">Your NFTs on ${esc(cfg.chains[s.from].name)}</div>
      <div class="bnfts">${isSol(s.from) && !solMe() ? `<div class="bempty"><p class="mut">Connect your Solana wallet to see your NFTs on Solana.</p><button class="bbtn" data-act="solconnect">Connect Phantom, Solflare…</button></div>`
@@ -210,7 +221,7 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
      ${stuckHtml()}
      ${s.block && s.sel != null ? `<p class="msg err">${esc(s.block)}</p>` : ''}
      <p class="msg ${s.cls}">${s.status}${s.link ? ` <a href="${esc(s.link)}" target="_blank" rel="noopener">View transaction ↗</a>` : ''}</p>
-     <button class="bbtn go" data-act="bridge" ${s.busy || ((isSol(s.from) ? solMe() : wallet.address) && s.sel == null) || (s.block && s.sel != null) ? 'disabled' : ''}>${isSol(s.from) && !solMe() ? 'Connect Solana wallet' : !isSol(s.from) && !wallet.address ? 'Connect wallet' : s.sel == null ? 'Select an NFT' : s.block ? 'Blocked by creator rules' : s.busy ? 'Working…' : `Bridge #${s.sel} to ${esc(cfg.chains[s.to].name)}`}</button>
+     <button class="bbtn go" data-act="bridge" ${s.busy || !!pauseBtn || ((isSol(s.from) ? solMe() : wallet.address) && s.sel == null) || (s.block && s.sel != null) ? 'disabled' : ''}>${pauseBtn ? esc(pauseBtn) : isSol(s.from) && !solMe() ? 'Connect Solana wallet' : !isSol(s.from) && !wallet.address ? 'Connect wallet' : s.sel == null ? 'Select an NFT' : s.block ? 'Blocked by creator rules' : s.busy ? 'Working…' : `Bridge #${s.sel} to ${esc(cfg.chains[s.to].name)}`}</button>
     </div>`;
     el.querySelectorAll<HTMLSelectElement>('select[data-k=from],select[data-k=to]').forEach(x => chainPicker(x, k => `/logos/${cfg.chains[k].logo}.svg`, x.dataset.k === 'from' ? 'From chain' : 'To chain'));
   }
@@ -271,6 +282,7 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     s.loading = false; draw();
   }
   async function quote() {
+    if (pauseOf(s.from) || pauseOf(s.to)) { s.quote = null; return draw(); }
     if (isSol(s.from)) { s.quote = null; return draw(); }
     if (isSol(s.to)) { try { const r = (s.recip && SX!.isSolAddr(s.recip)) ? s.recip : solMe() || '11111111111111111111111111111111';
       const [p, lz] = await reader(s.from, cfg.chains[s.from]).readContract({ address: SX!.moverOf(s.from), abi: SX!.MOVER, functionName: 'quoteToSolana', args: [C().cid!, BigInt(s.sel ?? 1), SX!.sol32(r)] }) as [bigint, bigint];
@@ -284,6 +296,8 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     draw();
   }
   async function doBridge() {
+    const why = pauseOf(s.from) || pauseOf(s.to);
+    if (why) { s.status = why; s.cls = 'err'; return draw(); }
     if (isSol(s.from)) return fromSolana();
     if (!wallet.address) return openConnect();
     if (s.sel == null) return;
@@ -411,8 +425,8 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     s.busy = false; await loadIds(); quote();
   }
   el.onchange = e => { e.stopPropagation(); const t = e.target as HTMLSelectElement; const k = t.dataset.k;
-    if (k === 'col') { s.col = +t.value; s.from = keys(s.col)[0]; s.to = keys(s.col)[1]; loadIds(); quote(); }
-    if (k === 'from' || k === 'to') { const was = isSol(s.to); (s as any)[k] = t.value; if (was !== isSol(s.to)) s.recip = ''; loadIds(); quote(); }
+    if (k === 'col') { s.col = +t.value; Object.assign(s, pickPair(s.col)); loadIds(); quote(); }
+    if (k === 'from' || k === 'to') { if (pauseOf(t.value)) return; const was = isSol(s.to); (s as any)[k] = t.value; if (was !== isSol(s.to)) s.recip = ''; loadIds(); quote(); }
     if (k === 'recip') { s.recip = t.value.trim(); quote(); } };
   let lastTap = 0;
   async function pick(id: number) { s.sel = id; s.status = ''; s.block = BLK.get(`${s.col}:${s.from}`)?.msg || ''; draw(); quote();
@@ -425,7 +439,7 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     if (pk) { s.recip = pk.dataset.pick || ''; s.status = ''; quote(); return; }
     if (n) { if (Date.now() - lastTap < 700) return; return pick(+n.dataset.id!); }
     if (!a) return;
-    if (a.dataset.act === 'swap') { [s.from, s.to] = [s.to, s.from]; if (isSol(s.from) || isSol(s.to)) s.recip = ''; loadIds(); quote(); }
+    if (a.dataset.act === 'swap') { if (pauseOf(s.from) || pauseOf(s.to)) return; [s.from, s.to] = [s.to, s.from]; if (isSol(s.from) || isSol(s.to)) s.recip = ''; loadIds(); quote(); }
     if (a.dataset.act === 'connect') openConnect();
     if (a.dataset.act === 'solconnect') import('./solmenu').then(m => m.openSolConnect());
     if (a.dataset.act === 'bridge') doBridge();

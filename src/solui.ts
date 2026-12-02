@@ -12,6 +12,7 @@ import * as O from './solanaomni';
 
 const SL: any = (LP as any).solana || {};
 import { SOLANA_ID } from './solflag';
+import { cfgJson, chainPaused } from './bridgeflag';
 export { SOLANA_ID, SOLANA_ON } from './solflag';
 export const SOL_EID: number = Number((import.meta as any).env?.VITE_SOLANA_EID || SL.eid || 30168);
 const PID = () => new PublicKey(SOLANA_ID);
@@ -95,12 +96,15 @@ const e = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp
 export function mountSolCard(el: HTMLElement, d: any) {
   const R = d.raw || {}; const cid = cidOf(R.slug, R.creator); const deployed = !!R.solana?.drop;
   const evms: string[] = Object.keys(d.addresses || {}); if (!S.evm || !evms.includes(S.evm)) S.evm = evms[0] || '';
+  let pauseCfg: any = null;
+  cfgJson().then(c => { pauseCfg = c; if (chainPaused(S.evm, c)) S.evm = evms.find(k => !chainPaused(k, c)) || S.evm; draw(); });
   const now = Date.now() / 1000; const ai = (R.phases || []).findIndex((p: any) => now >= p.start && (!p.end || now < p.end)); const ph = ai >= 0 ? R.phases[ai] : null;
   const draw = () => {
     const w = solWallet.pubkey?.toBase58();
     const conn = w ? `<span class="mono small">${e(solWallet.name)} ${e(w.slice(0, 4))}…${e(w.slice(-4))}</span>` : `<button type="button" class="obtn sm" data-sc="connect" data-w="phantom">Phantom</button> <button type="button" class="obtn sm" data-sc="connect" data-w="solflare">Solflare</button>`;
     const tabs = (['mint', 'to', 'from'] as const).map(t => `<button type="button" class="pill ${S.tab === t ? 'on' : ''}" data-sc="tab" data-t="${t}">${t === 'mint' ? 'Mint on Solana' : t === 'to' ? 'Bridge to Solana' : 'Bridge from Solana'}</button>`).join(' ');
-    const sel = `<select data-scf="evm">${evms.map(k => `<option value="${k}" ${k === S.evm ? 'selected' : ''}>${e((CFG.chains as any)[k]?.name || k)}</option>`).join('')}</select>`;
+    const whyEvm = chainPaused(S.evm, pauseCfg);
+    const sel = `<select data-scf="evm">${evms.map(k => { const why = chainPaused(k, pauseCfg); return `<option value="${k}" ${k === S.evm ? 'selected' : ''} ${why ? 'disabled' : ''}>${e((CFG.chains as any)[k]?.name || k)}${why ? ' — ' + e(why) : ''}</option>`; }).join('')}</select>`;
     let body = '';
     if (!deployed) body = '<p class="mut small">Not deployed on Solana yet.</p>';
     else if (S.tab === 'mint') body = !ph ? '<p class="mut small">No phase is live right now.</p>'
@@ -108,9 +112,9 @@ export function mountSolCard(el: HTMLElement, d: any) {
          <button type="button" class="bbtn ldmint" data-sc="mint" ${S.busy || !w ? 'disabled' : ''}>${S.busy ? '<span class="spin"></span> Minting…' : `Mint ${S.qty} on Solana`}</button>
          <p class="mut small">${ph.kind === 'allowlist' ? 'Your connected Solana wallet must be on this allowlist (a Merkle proof is fetched before you sign). ' : ''}Your SOL is held by the drop until Base confirms the token ids (about a minute); if the mint is rejected you can claim it back.</p>`;
     else if (S.tab === 'to') body = `<label class="small">Token id<input data-scf="id" value="${e(S.id)}" placeholder="e.g. 42"></label><label class="small">From ${sel}</label>
-         <button type="button" class="bbtn" data-sc="to" ${S.busy || !w ? 'disabled' : ''}>${S.busy ? '<span class="spin"></span> Moving…' : 'Move to my Solana wallet'}</button><p class="mut small">Your EVM wallet signs on that chain; the NFT arrives in the Solana wallet above.</p>`;
+         <button type="button" class="bbtn" data-sc="to" ${S.busy || !w || whyEvm ? 'disabled' : ''}>${whyEvm ? e(whyEvm) : S.busy ? '<span class="spin"></span> Moving…' : 'Move to my Solana wallet'}</button><p class="mut small">Your EVM wallet signs on that chain; the NFT arrives in the Solana wallet above.</p>`;
     else body = `<label class="small">Token id<input data-scf="id" value="${e(S.id)}" placeholder="e.g. 42"></label><label class="small">To ${sel}</label>
-         <button type="button" class="bbtn" data-sc="from" ${S.busy || !w ? 'disabled' : ''}>${S.busy ? '<span class="spin"></span> Moving…' : 'Move to my EVM wallet'}</button><p class="mut small">Pays the 0.001 SOL move fee plus LayerZero; delivered to your connected EVM wallet.</p>`;
+         <button type="button" class="bbtn" data-sc="from" ${S.busy || !w || whyEvm ? 'disabled' : ''}>${whyEvm ? e(whyEvm) : S.busy ? '<span class="spin"></span> Moving…' : 'Move to my EVM wallet'}</button><p class="mut small">Pays the 0.001 SOL move fee plus LayerZero; delivered to your connected EVM wallet.</p>`;
     el.innerHTML = `<div class="fcard ldmintbox" style="margin-top:12px"><div class="gh">Solana <span class="mut small">Metaplex Core · royalties enforced</span></div>
       <div class="small" style="margin-bottom:6px">Wallet: ${conn}</div><div style="margin-bottom:8px">${tabs}</div>${body}
       ${S.refund ? `<button type="button" class="obtn sm" data-sc="refund">Claim refund</button>` : ''}${S.msg ? `<p class="small" style="margin-top:8px">${S.msg}</p>` : ''}</div>`;
@@ -129,11 +133,11 @@ export function mountSolCard(el: HTMLElement, d: any) {
       const r = await mintOnSolana(cid, ai, S.qty, proof, sig => { S.msg = `Sent: ${solTxLink(sig)} · waiting for Base to confirm…`; draw(); });
       if (r.status === 'confirmed') S.msg = `✓ Minted ${S.qty} on Solana.`; else if (r.status === 'refunded') { S.refund = { cid, rid: r.rid }; S.msg = 'The hub rejected this mint (sold out or over the limit). Claim your SOL back below.'; } else S.msg = 'Still confirming. Check your wallet in a few minutes.'; });
     if (a === 'refund' && S.refund) run(async () => { const sig = await claimSolRefund(S.refund!.cid, S.refund!.rid); S.refund = undefined; S.msg = `✓ Refunded: ${solTxLink(sig)}`; });
-    if (a === 'to') run(async () => { const id = BigInt(S.id || '0'); const q = await quoteToSolana(S.evm, cid, id, solWallet.pubkey!.toBase58());
+    if (a === 'to') run(async () => { const why = chainPaused(S.evm, pauseCfg); if (why) throw new Error(why); const id = BigInt(S.id || '0'); const q = await quoteToSolana(S.evm, cid, id, solWallet.pubkey!.toBase58());
       const kit = await import('./bridgekit'); const w = await kit.walletFor({ ...(CFG.chains as any)[S.evm], eid: lzEid(S.evm) });
       const h = await w.writeContract({ address: d.addresses[S.evm], abi: DROP_V2, functionName: 'moveTo', args: toSolanaArgs(id, solWallet.pubkey!.toBase58()), value: q.value } as any);
       S.msg = `Sent ${h.slice(0, 10)}… · LayerZero delivers to Solana in a few minutes.`; });
-    if (a === 'from') run(async () => { const { wallet } = await import('./wallet'); if (!wallet.address) throw new Error('Connect your EVM wallet (top right) to receive it.');
+    if (a === 'from') run(async () => { const why = chainPaused(S.evm, pauseCfg); if (why) throw new Error(why); const { wallet } = await import('./wallet'); if (!wallet.address) throw new Error('Connect your EVM wallet (top right) to receive it.');
       await fromSolana(cid, Number(S.id || '0'), S.evm, wallet.address, sig => { S.msg = `Sent: ${solTxLink(sig)} · LayerZero delivers in a few minutes.`; draw(); }); });
   };
   el.oninput = ev => { const t = ev.target as HTMLInputElement; const f = t.dataset.scf; if (!f) return; ev.stopPropagation();
