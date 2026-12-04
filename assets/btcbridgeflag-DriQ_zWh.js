@@ -1,0 +1,1 @@
+import{t as e}from"./btcbridge-CR05q6IN.js";var t=[`ethereum`,`base`,`bnb`,`robinhood`,`apechain`],n=n=>t.includes(n)&&!!e.factories[n]&&!!e.coordinatorApi[n],r=e=>e.some(e=>n(e.chain));export{n,r as t};
