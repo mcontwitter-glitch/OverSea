@@ -8,6 +8,7 @@ import { logo, esc, short } from './gx';
 import { loadFlush, founderFlushHtml, doFlush } from './flushadmin';
 import { initRevshareFounder, mountRevshareFounder, bindRevshareFounder } from './rsvfounder';
 import { bridgeActivateFor, bridgeActivateHtml, bindBridgeActivateCopy, type BridgeActivate } from './bridgeactivate';
+import { btcAny } from './btcbridgeflag';
 
 export type Dep = { chain: string; address: string };
 export type FounderCol = { name: string; slug?: string; deployments: Dep[]; creator?: string | null; supply?: number };
@@ -73,7 +74,7 @@ export function openFounder(col: FounderCol) {
   document.body.appendChild(m);
   box = m.querySelector('.fndbody');
   m.addEventListener('click', e => { if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) { m.remove(); S = null; box = null; } });
-  S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null };
+  btcEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null };
   load().then(draw); bind(m); bindBridgeActivateCopy(m); bindRevshareFounder(m); initRevshareFounder(col);
   if (col.slug) bridgeActivateFor(col.slug).then(n => { if (S && n) { S.activate = n; draw(); } });
 }
@@ -146,6 +147,7 @@ function draw() {
   box.innerHTML = `
     ${S.activate ? bridgeActivateHtml(S.activate) : ''}
     ${founderFlushHtml(S.col.slug)}
+    <div class="fndsec" id="btcbsec" hidden></div>
     <div class="fndsec"><h4>Claim</h4><p class="mut small">Mint funds sit in the drop until you withdraw. Anyone may call it; the payout always goes to the collection payout address, minus the platform fee.</p>
       ${claimRows || '<p class="mut">No drop contracts.</p>'}
       <button class="bbtn" data-fnd="withdraw" ${S.busy || !todo.length ? 'disabled' : ''}>${S.busy ? 'Working…' : leftover}</button></div>
@@ -159,6 +161,16 @@ function draw() {
       <button class="bbtn" data-fnd="air" ${S.busy || !airTodo.length ? 'disabled' : ''}>${S.busy ? 'Working…' : airLabel}</button></div>
     ${S.msg ? `<p class="small fndmsg">${S.msg}</p>` : ''}`;
   mountRevshareFounder(box.querySelector('#rsvsec'), box.querySelector('#rsvfund'));
+  mountBtcFounder(box.querySelector('#btcbsec'), S.col.deployments);
+}
+
+// Bitcoin bridge section: only when config/btcbridge.json has a factory for one of this collection's chains (no import otherwise).
+let btcEl: HTMLElement | null = null;
+function mountBtcFounder(slot: HTMLElement | null, deps: Dep[]) {
+  if (!slot) return;
+  if (btcEl) { slot.replaceWith(btcEl); return; } // keep an in-flight enable across redraws
+  if (!btcAny(deps)) return;
+  btcEl = slot; import('./btcbridgeui').then(u => u.mountFounderBtc(slot, deps));
 }
 
 function bind(m: HTMLElement) {

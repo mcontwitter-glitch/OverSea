@@ -1,0 +1,11 @@
+import { depositPayment } from "../src/taproot.js";
+import { REGTEST } from "../../ordinals-delivery/src/btc/networks.js";
+import * as btc from "@scure/btc-signer";
+import { hex } from "@scure/base";
+import { randomBytes } from "node:crypto";
+const keys = [0,1,2].map(()=>hex.encode(btc.utils.pubSchnorr(randomBytes(32)))).sort();
+const ks:any = { btcKeys: keys, attesters: ["0x1","0x2","0x3"], backupKey: hex.encode(btc.utils.pubSchnorr(randomBytes(32))), recoveryDelay: 26280 };
+const gw = "0x" + "ab".repeat(20), wallets = ["0x"+"11".repeat(20), "0x"+"22".repeat(20), "0x000000000000000000000000000000000000dEaD", ...Array.from({length: 24}, () => "0x" + randomBytes(20).toString("hex"))];
+const out = wallets.map(w => { const d = depositPayment(ks, 31337, gw, w, REGTEST); return { wallet: w, program: "0x"+d.program, address: d.address }; });
+const holders = [0,1,2].map(()=>{ const p = btc.p2tr(btc.utils.pubSchnorr(randomBytes(32)), undefined, REGTEST); return { address: p.address, program: "0x"+hex.encode(p.script.slice(2)) }; });
+console.log(JSON.stringify({ holders, keys: keys.map(k=>"0x"+k), backup: "0x"+ks.backupKey, delay: ks.recoveryDelay, gateway: gw, chainId: 31337, vectors: out }, null, 1));

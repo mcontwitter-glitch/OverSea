@@ -442,3 +442,13 @@ test('card pack submit: rarity caps, one card per rarity, Solana refused', async
   assert.equal(stored.maxSupply, 100);
   assert.equal(stored.packs.tiers[0].guaranteedRarity, 2);
 });
+
+test('submit keeps the Bitcoin bridge opt-in flag (strict true only)', async () => {
+  const { call, as } = setup();
+  await call('POST', '/launchpad/submit', drop({ slug: 'btc-yes', btcBridge: true }));
+  await call('POST', '/launchpad/submit', drop({ slug: 'btc-str', btcBridge: 'yes' }));
+  await call('POST', '/launchpad/submit', drop({ slug: 'btc-no' }));
+  as(ADMIN); const mine = (await call('GET', '/admin/launchpad/pending')).pending; assert.equal(mine.length, 3);
+  const f = s => mine.find(d => d.slug === s)?.btcBridge;
+  assert.equal(f('btc-yes'), true); assert.equal(f('btc-str'), undefined); assert.equal(f('btc-no'), undefined);
+});

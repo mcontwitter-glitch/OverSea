@@ -286,6 +286,8 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
     const bp = b.bridgePrepay;
     if (bp && !isAgent && mode === 'single' && typeof bp.chain === 'string' && chainsSel.includes(bp.chain) && bp.dropId === keccak256(toBytes(slug)) && /^0x[0-9a-fA-F]{64}$/.test(String(bp.tx || '')))
       out.bridgePrepay = { chain: bp.chain, dropId: bp.dropId, eids: (Array.isArray(bp.eids) ? bp.eids : []).map(Number).filter(Number.isInteger).slice(0, 10), tx: bp.tx };
+    // Bitcoin (Ordinals) bridge: the creator asked to enable it; the site calls the BTC bridge factory right after the drop deploy.
+    if (b.btcBridge === true) out.btcBridge = true;
     return out;
   }
 

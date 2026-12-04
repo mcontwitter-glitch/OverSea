@@ -3,6 +3,7 @@ import { ISLAND_CHAINS, islandTba, islandWalletUrl, islandWallet2, iwLive, iwLiv
 import type { FwChain } from './footkit';
 import GATES from '../config/gates.json';
 import { applyBridgeFlag, bridgeEnabled } from './bridgeflag';
+import { btcAny } from './btcbridgeflag';
 import './style.css';
 import CFG from '../config/collections.json';
 import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient } from './wallet';
@@ -218,7 +219,11 @@ const ordCfg = () => (ovr.ordinals ?? (COL as any).ordinals) || null;
 // `ordinals.comingSoon` (and not enabled): a Bitcoin chip labelled Coming soon + an empty state; nothing is fetched or mocked.
 // A `bridge` source turns the chip on by itself once the delivery Worker lists >= 1 delivered inscription.
 let bridgedN = 0; const onBtc = new Map<number, import('./ordlayer').OrdItem>(); // EVM token id -> its Ordinal
-const ordSoon = () => { const c = ordCfg(); return !!(c?.comingSoon && !c.enabled && !bridgedN); };
+const ordSoon = () => { const c = ordCfg(); return !!(c?.comingSoon && !c.enabled && !bridgedN && !btcGw); };
+// Bitcoin (Ordinals) bridge gateway (config/btcbridge.json + src/btcbridgeui.ts). Live = Bridge tab shows a Bitcoin option and
+// the "Coming soon" chip goes away. Nothing is imported or fetched unless a factory is configured for one of this collection's chains.
+let btcGw: { chain: string; nft: string; gw: `0x${string}` } | null = null;
+if (btcAny(COL.deployments)) import('./btcbridgeui').then(u => u.liveGateway(COL.deployments)).then(g => { if (g) { btcGw = g; if (st.tab !== 'bridge') render(); } }).catch(() => {});
 let soonOn = false;
 const btcSoonChip = () => ordSoon() ? `<button class="chip soonchip ${soonOn ? 'on' : ''}" data-btcsoon>${logo('bitcoin')}Bitcoin <i class="soon">Coming soon</i></button>` : '';
 const btcSoonView = () => `<div class="btcsoon"><img src="/logos/bitcoin.svg" alt="" width="56" height="56"><h3>Bitcoin Ordinals coming soon</h3><p>${esc(COL.name)} on Bitcoin is on the way. When inscriptions go live you'll browse, buy and list them right here, next to every other chain.</p><button class="obtn sm" data-btcsoon>Back to all chains</button></div>`;
@@ -335,7 +340,7 @@ function header() {
   </div>
   <div class="descrow"><p class="desc">${esc(ovr.description || COL.description)}</p><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>
   ${rsOpen ? vaultCardHtml(vview, rsCfg, !!wallet.address) : ''}
-  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button><button data-tab="bridge" data-bridge-flag hidden class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button></div>
+  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button><button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button></div>
   <div class="chips"><button class="chip allchip ${st.chains.size ? '' : 'on'}" data-chain="">All <em>${items.length.toLocaleString()}</em></button>${deployedChains.map(c => `<button class="chip ${st.chains.has(c) ? 'on' : ''}" data-chain="${c}">${logo(c)}${chains[c].name}${pc[c] || c === 'bitcoin' ? ` <em>${chipCount(c).toLocaleString()}</em>` : ''}${c === 'bitcoin' && pc[c]?.floorSats ? ` <span class="chfl">floor ${ordKit!.D.fmtBtc(pc[c].floorSats)} · ${ordKit!.D.fmtSats(pc[c].floorSats)}${btcUsdR ? ' · ' + ordKit!.D.fmtUsd(pc[c].floorSats, btcUsdR) : ''}</span>` : ''}${chains[c].note ? ' <i class="need">' + esc(chains[c].note) + '</i>' : ''}</button>`).join('')}${btcSoonChip()}</div>`;
 }
 
@@ -550,7 +555,11 @@ function render() {
     // Mounted once, then the same element is re-attached: the many async render() calls on this page must not wipe an
     // in-flight bridge / Deliver status or restart its polling.
     if (bridgeEl) { box.replaceWith(bridgeEl); return; }
-    bridgeEl = box; bridgeEnabled().then(on => { if (!on) { bridgeEl = null; st.tab = 'items'; render(); return; } import('./bridgekit').then(b => b.mountBridge(bridgeEl!, { slug: COL.slug })); }); }
+    bridgeEl = box; const g = btcGw;
+    bridgeEnabled().then(on => { if (!on && !g) { bridgeEl = null; st.tab = 'items'; render(); return; }
+      const lz = document.createElement('div'), btc = document.createElement('div'); bridgeEl!.append(lz, btc);
+      if (on) import('./bridgekit').then(b => b.mountBridge(lz, { slug: COL.slug }));
+      if (g) import('./btcbridgeui').then(u => u.mountBtcPanel(btc, g, COL.name)); }); }
 }
 let bridgeEl: HTMLElement | null = null;
 

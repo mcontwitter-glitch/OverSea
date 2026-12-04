@@ -1,6 +1,7 @@
 // MultiSea Launchpad: /launchpad (drops: live / upcoming / ended) and /launchpad/<slug> (mint page).
 // Worker drops are real: the creator deploys from this page (factory createDrop / createOmniDrop with MultiSea's signed
 // approval) and collectors mint with their own wallet (src/lpchain.ts). Demo drops (LIL FOOTS art) stay labeled stubs.
+import { btcConfigured } from './btcbridgeflag';
 import CFG from '../config/collections.json';
 import { shareBtnsFor } from './share';
 import { checkApi, onWallet, wallet, openConnect, apiFeatures, API } from './wallet';
@@ -606,7 +607,15 @@ app.addEventListener('click', e => {
   if (el.dataset.deploy) { const list = el.dataset.deploy.split(','); const done: string[] = []; depMsg = '';
     const one = (k: string) => k === 'solana' ? import('./solui').then(m => m.deploySolanaDrop(d.slug, h => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')}. ` : ''}Solana transaction sent: ${txL(k, h)}`; render(); })) : (isAgentDrop(d) ? import('./agentdrop').then(m => m.deployAgentOn(d.slug, k, h => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')}. ` : ''}${esc(cn(k))} transaction sent: ${txL(k, h)}`; render(); })) : import('./lpchain').then(m => m.deployOn(d.slug, k, h => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')}. ` : ''}${esc(cn(k))} transaction sent: ${txL(k, h)}`; render(); })));
     (async () => { for (const k of list) { depBusy = k; render(); const a = await one(k); if (k !== 'solana') (d as any).addresses = { ...(d as any).addresses, [k]: a }; d.deployed = true; done.push(k); }
-      depMsg = `✓ Deployed on ${done.map(c => esc(cn(c))).join(', ')}.`; await refreshRemote(); })()
+      depMsg = `✓ Deployed on ${done.map(c => esc(cn(c))).join(', ')}.`;
+      // "Bridge to Bitcoin" was ticked at submit: enable the BTC gateway now (one more signature; also in the Founders tab).
+      const bk = (d as any).raw?.btcBridge ? done.find(k => btcConfigured(k) && (d as any).addresses?.[k]) : undefined;
+      if (bk) { depBusy = bk; depMsg += ` Enabling the Bitcoin bridge on ${esc(cn(bk))}: confirm in your wallet…`; render();
+        try { const B = await import('./btcbridge'); const nft = (d as any).addresses[bk];
+          if (!(await B.gatewayFor(bk, nft))) await B.enableGateway(bk, nft);
+          depMsg = `✓ Deployed on ${done.map(c => esc(cn(c))).join(', ')}. ✓ Bitcoin bridge enabled on ${esc(cn(bk))}.`; }
+        catch (e: any) { depMsg = `✓ Deployed on ${done.map(c => esc(cn(c))).join(', ')}. <span class="err">Bitcoin bridge not enabled: ${esc(e?.shortMessage || e?.message || e)}</span> You can enable it later from the Founders tab.`; } }
+      await refreshRemote(); })()
       .catch(e => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')} deployed. ` : ''}<span class="err">${depBusy ? esc(cn(depBusy)) + ': ' : ''}${esc(e?.shortMessage || e?.message || e)}</span> Tap the button to continue from there.`; refreshRemote().catch(() => {}); }).finally(() => { depBusy = ''; render(); }); return; }
   if (el.dataset.act === 'mintpack') {
     const tier = +((app.querySelector('[data-tier]') as HTMLSelectElement)?.value || 1);

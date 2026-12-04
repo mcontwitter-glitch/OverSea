@@ -1,0 +1,31 @@
+{
+  "name": "multisea-btc-bridge-signer",
+  "version": "1.0.0",
+  "description": "MultiSea Bitcoin bridge signer / indexer-attester / coordinator (UNAUDITED, regtest by default)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "signer": "tsx src/index.ts signer",
+    "coordinator": "tsx src/index.ts coordinator",
+    "once": "tsx src/index.ts once",
+    "keygen": "tsx src/index.ts keygen",
+    "address": "tsx src/index.ts address",
+    "test": "node --import tsx --test test/unit.test.ts",
+    "test:e2e": "bash test/e2e.sh"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.4.0",
+    "@noble/hashes": "^2.4.0",
+    "@scure/base": "^2.4.0",
+    "@scure/btc-signer": "^2.4.1",
+    "micro-ordinals": "^0.4.0",
+    "viem": "^2.57.13"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "engines": { "node": ">=20" }
+}
