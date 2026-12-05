@@ -1,5 +1,5 @@
-// /dvn-setup — the bridge admin wallet moves every live existing-collection escrow to a 1-of-3 DVN setup
-// (no required DVN; optional LayerZero Labs, Twinstake, Horizen; threshold 1) on BOTH the send and the receive side of every route.
+// /dvn-setup — the bridge admin wallet moves every live existing-collection escrow to the Islands-style DVN setup
+// (2 required DVNs: LayerZero Labs + Horizen; no optional) on BOTH the send and the receive side of every route.
 // MultiSea signs and sends nothing: each transaction is simulated on-chain, then your wallet is asked. State is re-read from the chain
 // after every step, so you can stop and continue later, and routes that already match are skipped.
 import { createWalletClient, custom, formatEther, formatGwei, type Address } from 'viem';
@@ -7,7 +7,7 @@ import { wallet, openConnect, onWallet, ensureChain, ensureAccount, vchain, read
 import { navHtml, bindNav } from './shell';
 import CHAINS from '../config/collections.json';
 import RAW from '../config/dvnsetup.json';
-import { plan, readEscrow, pairMismatches, probeDvns, describe, type Cfg, type EscrowLive, type Plan } from './dvnsetupsteps';
+import { plan, readEscrow, pairMismatches, remoteSendDone, probeDvns, describe, type Cfg, type EscrowLive, type Plan } from './dvnsetupsteps';
 
 const cfg = RAW as unknown as Cfg;
 const ADMIN = cfg.admin;
@@ -15,7 +15,7 @@ const meta = CHAINS.chains as Record<string, { name: string; native: string; exp
 const ORDER = ['robinhood', 'base', 'bnb', 'ethereum', 'apechain'].filter(k => cfg.chains[k]);
 const logo = (k: string) => `<img class="cl" src="/logos/${k}.svg" alt="">`;
 const app = document.getElementById('app')!;
-document.title = '1-of-3 DVN setup · MultiSea';
+document.title = 'Labs + Horizen DVN setup · MultiSea';
 const isAdmin = () => !!wallet.address && wallet.address.toLowerCase() === ADMIN.toLowerCase();
 const short = (a?: string) => (a ? a.slice(0, 8) + '…' + a.slice(-6) : '—');
 const fmt = (w: bigint) => { const [a, b = ''] = formatEther(w).split('.'); return a + (b ? '.' + b.slice(0, 6).replace(/0+$/, '') : ''); };
@@ -59,7 +59,7 @@ function replan() {
     const pm = pairMismatches(cfg, lives);
     for (const ch of Object.keys(c.escrows)) { const r = rows[key(c.slug, ch)]; if (!r?.live) { if (r) r.plan = undefined; continue; }
       const hint = c.owners?.[ch] || hints[r.live.escrow.toLowerCase()];
-      r.plan = plan(cfg, r.live, { remoteBlocked: remoteBlocked(), pairMismatch: pm[ch], chainBlocked: chainBlockedReason(ch), priorOwnerHint: hint as Address }); }
+      r.plan = plan(cfg, r.live, { remoteBlocked: remoteBlocked(), pairMismatch: pm[ch], chainBlocked: chainBlockedReason(ch), priorOwnerHint: hint as Address, remoteSendDone: remoteSendDone(cfg, lives, ch) }); }
   }
 }
 async function refreshAll() {
@@ -78,10 +78,11 @@ async function runProbe(ch: string) {
   try { probe[ch] = await probeDvns(readClient(ch) as any, cfg, ch, pend.live.escrow, routes); } catch (e: any) { probe[ch] = ['probe failed: ' + (e?.message || e)]; }
 }
 
-const GAS_PER_ESCROW = 880_000n; // fork-simulated: all 5 steps for 3 routes ≈ 834k (ApeChain, when it resumes, ≈ 1.06M); each step is re-estimated before your wallet is asked
+const GAS_PER_ESCROW = 680_000n; // fork-simulated: all 5 steps ≈ 0.50M for 3 routes, ≈ 0.61M for 4 routes (once ApeChain resumes); each step is re-estimated before your wallet is asked
 function chainCard(ch: string): string {
   const m = meta[ch] || { name: ch, native: 'ETH', explorer: '' }; const cs = colls.filter(c => c.escrows[ch]); const info = chainInfo[ch] || {};
   const left = cs.reduce((n, c) => n + (rows[key(c.slug, ch)]?.plan?.txLeft || 0), 0); const pr = probe[ch] || [];
+  const ready = cs.reduce((n, c) => n + (rows[key(c.slug, ch)]?.plan?.readyNow || 0), 0);
   const halted = chainBlockedReason(ch);
   const pendEsc = cs.filter(c => { const p = rows[key(c.slug, ch)]?.plan; return p && !p.blocked && p.txLeft > 0; }).length;
   const need = info.gp && !halted ? (GAS_PER_ESCROW * BigInt(pendEsc) * info.gp * 13n) / 10n : 0n;
@@ -92,7 +93,8 @@ function chainCard(ch: string): string {
     ${halted ? `<p class="err small">${esc(halted)}. Blocked: nothing is changed here, and routes to it are skipped on the other chains. Re-open this page after it resumes.</p>` : ''}
     ${pr.length ? `<p class="err small">DVN check failed, so nothing will be written on ${esc(m.name)}: ${esc(pr.join('; '))}</p>` : ''}
     ${cs.map(c => escrowBlock(c, ch)).join('')}
-    ${isAdmin() && !halted && !pr.length && left > 0 && !busyAny && !loading && !running ? `<button class="pill sm" data-chain="${ch}">Run everything left on ${esc(m.name)} (${left} transactions)</button>` : ''}</div>`;
+    ${left > 0 && !halted && !pr.length && !loading ? `<p class="mut small">${ready} transaction${ready === 1 ? '' : 's'} ready now${left > ready ? `, ${left - ready} waiting for other chains (send before receive)` : ''}.</p>` : ''}
+    ${isAdmin() && !halted && !pr.length && ready > 0 && !busyAny && !loading && !running ? `<button class="pill sm" data-chain="${ch}">Run what is ready on ${esc(m.name)} (${ready} transaction${ready === 1 ? '' : 's'})</button>` : ''}</div>`;
 }
 function escrowBlock(c: Coll, ch: string): string {
   const r = rows[key(c.slug, ch)] || {}; const p = r.plan; const m = meta[ch]; const cc = cfg.chains[ch];
@@ -101,7 +103,7 @@ function escrowBlock(c: Coll, ch: string): string {
   if (r.err && !p) return head + `<p class="err small">${esc(r.err)}</p>`;
   if (!p || !r.live) return head + `<p class="mut small">Reading…</p>`;
   const rt = p.routes.map(x => {
-    const tag = (ok: boolean) => (ok ? '<span class="ok">✓ 1-of-3</span>' : x.skip ? '<span class="mut">—</span>' : '<span>to do</span>');
+    const tag = (ok: boolean) => (ok ? '<span class="ok">✓ Labs + Horizen</span>' : x.skip ? '<span class="mut">—</span>' : '<span>to do</span>');
     return `<li>${esc(meta[x.remote]?.name || x.remote)}: ${x.skip ? `<span class="mut">skipped, ${esc(x.skip)}</span>` : `send ${tag(x.sendOk)}, receive ${tag(x.recvOk)}`}
       <div class="mut small mono" style="margin-left:.2rem">now · send: ${esc(describe(x.send, cc))} · receive: ${esc(describe(x.recv, cc))}</div></li>`; }).join('');
   const done = !p.blocked && p.txLeft === 0;
@@ -109,17 +111,19 @@ function escrowBlock(c: Coll, ch: string): string {
   return head + (p.blocked ? `<p class="err small">Blocked: ${esc(p.blocked)}</p>` : '') +
     `<ul class="small" style="list-style:none;margin:.3rem 0">${rt}</ul>
      ${p.blocked ? '' : `<ol class="small" style="margin:.3rem 0 .3rem 1.1rem">${steps}</ol>`}
-     ${done ? `<p class="ok small">✓ All routes are 1-of-3 and the escrow is back with its factory.</p>` : ''}
+     ${done ? `<p class="ok small">✓ All routes use Labs + Horizen and the escrow is back with its factory.</p>` : ''}
+     ${p.waiting && !p.blocked ? `<p class="mut small">Paused: ${esc(p.waiting)}.</p>` : ''}
      ${r.err ? `<p class="err small">${esc(r.err)}</p>` : ''}${r.busy ? `<p class="mut small"><span class="spin"></span> ${esc(r.busy)}</p>` : ''}${r.ok ? `<p class="ok small">${esc(r.ok)}</p>` : ''}
-     ${isAdmin() && !p.blocked && p.txLeft > 0 && !r.busy && !running && !loading && !probe[ch]?.length ? `<button class="pill sm" data-run="${esc(c.slug)}|${ch}">${p.txLeft === 5 ? 'Start' : 'Continue'} this escrow (${p.txLeft} left)</button>` : ''}`;
+     ${isAdmin() && !p.blocked && p.readyNow > 0 && !r.busy && !running && !loading && !probe[ch]?.length ? `<button class="pill sm" data-run="${esc(c.slug)}|${ch}">${p.txLeft === 5 ? 'Start' : 'Continue'} this escrow (${p.readyNow} ready, ${p.txLeft} left)</button>` : ''}`;
 }
 
 function draw() {
-  app.innerHTML = `${navHtml('launchpad')}<main class="page ld"><h1>1-of-3 DVN setup for existing collections</h1>
-    <p>Moves every live existing-collection escrow (Ohmies, Winnie-the-Pooh, Claymons) so a bridge message is delivered as soon as <b>any one</b> of three independent verifiers signs it: LayerZero Labs, Twinstake or Horizen. No verifier is required (required count 255), optional threshold 1, on <b>both</b> the sending and the receiving side of every route. Confirmations stay exactly as they are now. You sign every transaction from <span class="mono">${esc(ADMIN)}</span>. MultiSea sends nothing.</p>
-    <div class="fcard small"><b>Per escrow, 5 transactions in order:</b> take ownership from its factory → set your wallet as LayerZero delegate → send config (all live routes at once) → receive config (all live routes at once) → give the escrow back to its factory. Each one is simulated first; if it would fail, your wallet is not asked. The page re-reads the chain after each step, switches your wallet to the right network, resumes where it stopped, and skips routes that already match.</div>
-    <div class="fcard small"><b>In-flight messages are safe.</b> Labs is in the 1-of-3 on both sides, so anything already assigned to Labs only (RH→Base #152, nonce 1) can still be verified and delivered. Messages already sent keep their old DVN assignment and are verified under the receiving side&apos;s rule at commit time, which now accepts Labs <i>or</i> Twinstake <i>or</i> Horizen. Any half-converted route (one side done, the other not) also works. ApeChain is halted and untouched, so RH→Ape messages since Dec 2 are not affected.</div>
-    <div class="fcard small"><b>Heads-up about new listings.</b> The factory&apos;s <span class="mono">wire()</span> still writes Labs-only config for <i>new</i> escrows, so a collection listed later needs this page again. For the escrows converted here, your wallet stays the LayerZero delegate, so a later <span class="mono">wire()</span> on them reverts instead of silently overwriting the setup. Rough gas for all 5 steps per escrow, measured on forks: ≈ 0.84M (ApeChain ≈ 1.06M). Each escrow here also makes new bridge sends a little dearer, because the sender pays all three verifiers: about +2% to Robinhood and Base, a few percent more to BNB, and more to Ethereum (verifier fees there are higher).</div>
+  app.innerHTML = `${navHtml('launchpad')}<main class="page ld"><h1>Labs + Horizen DVN setup for existing collections</h1>
+    <p>Moves every live existing-collection escrow (Ohmies, Winnie-the-Pooh, Claymons) to the same setup as the Islands bridge: <b>2 required verifiers, LayerZero Labs + Horizen, no optional ones</b>, on <b>both</b> the sending and the receiving side of every route. Labs refuses to sign when it is the only verifier (1/1) since Apr 19, 2026, so a second required verifier is what makes it sign again. Confirmations stay exactly as they are now, the same on both ends of each route. You sign every transaction from <span class="mono">${esc(ADMIN)}</span>. MultiSea sends nothing.</p>
+    <div class="fcard small"><b>Order:</b> on every route the sending side is switched before the receiving side, so a message is never sent to one verifier while the receiver already demands two (the page pauses an escrow&apos;s receive step until the other chains&apos; send step is done).</div>
+    <div class="fcard small"><b>Per escrow, 5 transactions in order:</b> take ownership from its factory → set your wallet as LayerZero delegate → send config (all live routes at once) → receive config (all live routes at once, after the other chains&apos; send step) → give the escrow back to its factory. Each one is simulated first; if it would fail, your wallet is not asked. The page re-reads the chain after each step, switches your wallet to the right network, resumes where it stopped, and skips routes that already match.</div>
+    <div class="fcard small"><b>Messages already in flight are NOT fixed by this.</b> A message sent before its send side is converted was assigned to Labs only. After the receiving side requires Labs + Horizen it also needs Horizen&apos;s signature, which was never requested for it. That covers RH→Base #152 (nonce 1) and the two RH→Ape packets (nonces 1 and 2, which also wait for ApeChain to resume): they stay stuck until Horizen (and Labs) sign them manually. New messages sent after the send step are fine.</div>
+    <div class="fcard small"><b>Heads-up about new listings.</b> The factory&apos;s <span class="mono">wire()</span> still writes Labs-only config for <i>new</i> escrows, so a collection listed later needs this page again. For the escrows converted here, your wallet stays the LayerZero delegate, so a later <span class="mono">wire()</span> on them reverts instead of silently overwriting the setup. Rough gas for all 5 steps per escrow, measured on forks: ≈ 0.5M (≈ 0.6M once ApeChain is included). New bridge sends cost a little more because the sender pays both verifiers: about +0.3 to +1.2% on most routes and about +10 to +11% on routes into Ethereum (fork quotes).</div>
     ${!wallet.address ? `<div class="fcard cta"><button class="bbtn" data-act="connect">Connect wallet</button></div>`
       : !isAdmin() ? `<p class="mut small">Connected ${esc(short(wallet.address))}. Actions are only shown to the admin wallet.</p>` : `<p class="ok small">Admin wallet connected.</p>`}
     ${globalErr ? `<p class="err small">${esc(globalErr)}</p>` : ''}${loading ? `<p class="mut small"><span class="spin"></span> Reading every escrow from the chains…</p>` : ''}
@@ -134,7 +138,12 @@ async function runEscrow(slug: string, ch: string) {
     r.busy = 'Reading the chain…'; draw(); await readOne(c, ch); replan();
     const p = r.plan!; if (!r.live || !p) throw new Error(r.err || 'Could not read this escrow.');
     if (p.blocked) throw new Error(p.blocked);
-    const step = p.nextStep; if (!step) { if (p.txLeft > 0) throw new Error('Nothing can be sent yet: waiting for the previous step to show on-chain. Try again in a moment.'); break; }
+    const step = p.nextStep;
+    if (!step) {
+      if (p.waiting) { r.busy = ''; r.ok = `Paused: ${p.waiting}. Do the other chains first, then come back here.`; draw(); return; }
+      if (p.txLeft > 0) throw new Error('Nothing can be sent yet: waiting for the previous step to show on-chain. Try again in a moment.');
+      break;
+    }
     if (probe[ch]?.length) throw new Error('DVN check failed on this chain; nothing sent.');
     r.busy = `Switching to ${meta[ch].name}…`; draw(); await ensureChain(ch);
     const acc = await ensureAccount(); if (acc.toLowerCase() !== ADMIN.toLowerCase()) throw new Error('Your wallet switched to another account. Select the admin account.');

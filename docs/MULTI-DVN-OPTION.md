@@ -335,7 +335,9 @@ Rollback: the same ownership dance, write back today's Labs-only ULN (`requiredD
 
 ---
 
-## 10. Signing page `/dvn-setup` and fork simulation (built Dec 4, 2026)
+## 10. Signing page `/dvn-setup`, first version: 1-of-3 optional (built Dec 4, 2026) — SUPERSEDED by §11
+
+> Superseded the same day: the 1-of-3 target below is no longer what the page writes. See §11 (Labs + Horizen, 2 required). The mechanics (5 transactions, resume/skip, safety checks, `wire()` caveat) are unchanged.
 
 **What it is.** `https://multisea.io/dvn-setup`. Admin-only actions (wallet `0xb19F…96b1`); everyone else sees a read-only status. It signs and sends nothing itself. Files: `src/dvnsetup.ts` (page), `src/dvnsetupsteps.ts` (pure read/plan/calldata logic), `config/dvnsetup.json` (verified endpoints, libraries, factories, DVN trios, escrows).
 
@@ -361,3 +363,17 @@ Rollback: the same ownership dance, write back today's Labs-only ULN (`requiredD
 **`factory.wire()` caveat.** `wire()` runs only for new listings and writes Labs-only config for the new escrow, so new collections need this page. On the converted escrows, `wire()` (and the operator) now reverts with `LZ_Unauthorized` at the endpoint, because the delegate is the admin wallet. That blocks silent overwrites; reverse it with another take-ownership/`setDelegate(factory)` round if ever needed. The factory was not redesigned.
 
 **Unverified.** That Twinstake and Horizen's off-chain workers will actually sign messages for these OApps and how fast (assignment on-chain is verified; live timing is from the Bankr data in §3). Public DVN allow-lists, if any, are not visible on-chain.
+
+---
+
+## 11. Why 1-of-3 was replaced: LayerZero Labs refuses 1/1 since Apr 19, 2026; the page now writes Labs + Horizen (Dec 4, 2026)
+
+**Cause of the stuck bridges.** Since Apr 19, 2026 the LayerZero Labs DVN's signing service reads the destination channel's `UlnConfig` and refuses to sign when Labs is the only required DVN (1/1) (LayerZero statements: https://layerzero.network/blog/kelpdao-incident-statement, Apr 19, 2026, and https://layerzero.network/blog/an-overdue-apology, May 8, 2026; LayerZero support confirmed it to MC). Every MultiSea escrow was wired Labs-only (required count 1), so Labs no longer attests those messages (RH→Base #152, two RH→Ape packets). Labs still signs when another DVN is also required: the Islands omni escrows (2 required: Labs + Horizen) deliver fine. The 1-of-3 optional design in §10 also leaves Labs as one signer among optional ones, so it was not the setup LayerZero asked for.
+
+**New target (both sides, every live route; `config/dvnsetup.json` + `src/dvnsetupsteps.ts`):** `confirmations` unchanged (identical on both ends), `requiredDVNCount = 2` = {LayerZero Labs, Horizen} (sorted ascending per chain), `optionalDVNCount = 255` (NIL, so no optional DVN can be inherited from a default; reads back as 0 optional), threshold 0. This is the Islands setup. Per-chain Labs/Horizen addresses match LayerZero metadata, `config/launchpad.json` `requiredDVNs` and the live Islands escrows' on-chain ULN config on all five chains; Horizen exists on ApeChain (`0xDd7B…445B`, has code, `getFee` works), so Ape is ready for when it resumes.
+
+**Order rule (why each chain is visited twice).** Send config is read at send time (every required DVN is assigned and paid); receive config is read at `commitVerification` time. If a receiver is switched to "Labs + Horizen" before the sender, new messages are assigned to Labs only and can never be committed. So per route the sending side is converted before the receiving side; between the two, Labs still refuses (old 1/1), after both it verifies with both DVNs. The page runs steps 1–3 of each escrow first and its step 4 (receive) only once every other chain's send config for the same collection is converted; the plan reports "waiting for the send step on X first".
+
+**Fork results** (fresh anvil forks of all five chains, impersonated admin, nothing real sent): 60 transactions for the 12 live escrows (15 per chain on Robinhood, Base, BNB, Ethereum) with ApeChain skipped; 75 with ApeChain's 15 when it resumes. Order invariant never violated; every route reads back exactly Labs + Horizen / 0 optional on both sides; confirmations, libs, peers unchanged; owner returned to the factory; delegate = admin. Gas ≈ 0.50M per escrow (3 routes), ≈ 0.61M (4 routes). LayerZero fee change (`escrow.quote`): +0.3 to +1.3% on most routes, +10.6 to +11.1% on routes into Ethereum from Robinhood/Base/BNB, +0.03 to +0.2% on routes into ApeChain. On all five chains a new packet commits only with both Labs and Horizen; Labs alone, Horizen alone and a stranger all revert.
+
+**In-flight messages.** Not fixed by this change. #152 and the two RH→Ape packets were assigned to Labs only at send time. Once the receive side requires both, they need Horizen's `verify` as well as Labs' (fork: Labs only, Horizen only: commit reverts; both: commit and `lzReceive` succeed; RH→Ape n1 then n2 deliver in order). Whether Horizen will sign a packet it was never asked to verify is **unverified**: `verify` can only be called by the DVN itself (`commitVerification` and `lzReceive` are permissionless), so this needs LayerZero Labs and Horizen to act. No ordering of the conversion rescues them (the old Labs-only receive config is exactly what Labs refuses).
