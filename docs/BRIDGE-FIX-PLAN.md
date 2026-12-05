@@ -27,7 +27,14 @@ Every MultiSea listing route used **1 required DVN = LayerZero Labs**. Since Apr
    | #215 | 0xF048f299b264Cf7f8C69Cc08a01fBBbF0556a5eF |
 3. **MultiSeaFactoryV4** (`contracts/src/MultiSeaFactoryV4.sol`, tests `contracts/test/FactoryV4.t.sol`): V3 plus a route with `address[] dvns`. `setLzRoute` rejects anything but 2–10 sorted, unique, non-zero DVNs; `wire()` refuses without a route and writes `required = dvns` (Labs + Horizen per chain), optional none, on send and receive. New EscrowDeployer + MirrorDeployer instances (same code as V3). Deployed by MC on **/deploy-bridge-v3-fix** (V4 section, 7 signatures per chain; ApeChain listed last). Artifact: `config/bridgev4-artifact.json` (`scripts/export-bridgev4-artifact.mjs`). Runtime size 12,800 bytes.
 4. **Worker** (`worker/src/bridgeauto.js`, `worker/src/dvncheck.js`, `worker/src/partner.js`)
-   - Factory is config-driven: `factoryV4` per chain in bridge.json. `null` today → everything stays on V3. Once MC's V4 addresses are recorded there (after every chain verifies on the deploy page), new listings, prepays, mirrors and wiring use V4. Jobs pin their factory per chain; a prepay made on V3 still lists on V3.
+   - Factory is config-driven: `factoryV4` per chain in bridge.json. Recorded Dec 5, 2026 (4:46 PM ET) after on-chain verification, so new listings, prepays, mirrors and wiring now use V4 on Ethereum, Base, BNB and Robinhood. ApeChain stays `null` until it restarts and V4 is deployed there. Jobs pin their factory per chain; a prepay made on V3 still lists on V3.
+
+     | Chain | MultiSeaFactoryV4 |
+     |---|---|
+     | Ethereum | `0xc7157A51731e1C3EC2f1a050B48135981C2201A6` |
+     | Base | `0x9211aab7dABf516ec22F37Ab03880A8460f9A0A3` |
+     | BNB | `0xAe2Eab70eB18E7eE72D043d8257157b89F0d2B35` |
+     | Robinhood | `0x9211aab7dABf516ec22F37Ab03880A8460f9A0A3` (same CREATE address as Base; verified, different endpoint bytecode) |
    - New `dvncheck` step after `wire`, before `publish`: every direction between the listing's escrows must require 2+ DVNs including Labs + Horizen on the sending and the receiving side, or the job is **held** (`holdKind: 'dvn'`) and not published.
    - The `refuel` step checks each Refuel route the same way before sending gas; a 1/1 route holds the job and nothing is sent.
 5. **Bridge page** (`src/bridgekit.ts` `routeDvnBlock`): before quoting and before any wallet prompt, reads the source escrow's send config and the destination escrow's receive config; fewer than 2 required DVNs (or a failed read) blocks the bridge with "This route is paused…". **Effect today:** existing-collection routes (Ohmies, Winnie, Claymons) are 1/1, so their bridges show as paused until /dvn-setup converts them (a bridge sent now would get stuck anyway).
