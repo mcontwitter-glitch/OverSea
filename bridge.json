@@ -25,7 +25,13 @@
    "rpc": "https://ethereum-rpc.publicnode.com",
    "explorer": "https://etherscan.io",
    "factory": "0x5151e5ff163ed2FBff96eDacC9b0e0277c411c8E",
-   "refuel": "0xE1f217F8E1c4310B7edBa5BdF5443b4fc1ff1aeb"
+   "factoryV4": null,
+   "refuel": "0xE1f217F8E1c4310B7edBa5BdF5443b4fc1ff1aeb",
+   "endpoint": "0x1a44076050125825900e736c501f859c50fE728c",
+   "dvns": {
+    "labs": "0x589dEDbD617e0CBcB916A9223F4d1300c294236b",
+    "horizen": "0x380275805876Ff19055EA900CDb2B46a94ecF20D"
+   }
   },
   "base": {
    "name": "Base",
@@ -36,7 +42,13 @@
    "rpc": "https://mainnet.base.org",
    "explorer": "https://basescan.org",
    "factory": "0x2aef9B154958842a51dd30AD2BfA5C6406E7f850",
-   "refuel": "0xE1f217F8E1c4310B7edBa5BdF5443b4fc1ff1aeb"
+   "factoryV4": null,
+   "refuel": "0xE1f217F8E1c4310B7edBa5BdF5443b4fc1ff1aeb",
+   "endpoint": "0x1a44076050125825900e736c501f859c50fE728c",
+   "dvns": {
+    "labs": "0x9e059a54699a285714207b43B055483E78FAac25",
+    "horizen": "0xa7b5189bcA84Cd304D8553977c7C614329750d99"
+   }
   },
   "apechain": {
    "name": "ApeChain",
@@ -47,7 +59,13 @@
    "rpc": "https://rpc.apechain.com/http",
    "explorer": "https://apescan.io",
    "factory": "0x9759c90f4180bE3B502EA4D8E5d820CC888eF4E5",
-   "refuel": "0xc12FcB2107fF871f8F48c715f02e72c74B458da9"
+   "factoryV4": null,
+   "refuel": "0xc12FcB2107fF871f8F48c715f02e72c74B458da9",
+   "endpoint": "0x6F475642a6e85809B1c36Fa62763669b1b48DD5B",
+   "dvns": {
+    "labs": "0x6788f52439ACA6BFF597d3eeC2DC9a44B8FEE842",
+    "horizen": "0xDd7B5E1dB4AaFd5C8EC3b764eFB8ed265Aa5445B"
+   }
   },
   "bnb": {
    "name": "BNB Chain",
@@ -58,7 +76,13 @@
    "rpc": "https://bsc-dataseed.bnbchain.org",
    "explorer": "https://bscscan.com",
    "factory": "0xBe7B8bEC388E405d13E97121ea1E5a22eFaD96A4",
-   "refuel": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419"
+   "factoryV4": null,
+   "refuel": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419",
+   "endpoint": "0x1a44076050125825900e736c501f859c50fE728c",
+   "dvns": {
+    "labs": "0xfD6865c841c2d64565562fCc7e05e619A30615f0",
+    "horizen": "0x247624e2143504730aeC22912ed41F092498bEf2"
+   }
   },
   "robinhood": {
    "name": "Robinhood",
@@ -69,11 +93,17 @@
    "rpc": "https://rpc.mainnet.chain.robinhood.com",
    "explorer": "https://robinhoodchain.blockscout.com",
    "factory": "0xd90243Fc292B19a11333C9A901e134518e869c3b",
+   "factoryV4": null,
    "priorFactories": [
     "0x85F8EcA695CD9293ce292590B875e4BE5f8c6E55",
     "0x6a140fdBa6b79716FF607EA72cbCe09Df8ABd81D"
    ],
-   "refuel": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419"
+   "refuel": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419",
+   "endpoint": "0x6F475642a6e85809B1c36Fa62763669b1b48DD5B",
+   "dvns": {
+    "labs": "0xd01ae6905d48315f7bE10C7330aeCF8360Ef5b12",
+    "horizen": "0x1258A278519c7f4bd997a9c3BFd4Aa802a028D89"
+   }
   }
  },
  "collections": [],
@@ -96,5 +126,6 @@
    "toolUrl": "https://developers.apptokens.com/modification",
    "toolLabel": "Transfer Lists"
   }
- }
+ },
+ "_factoryV4": "factoryV4: MultiSeaFactoryV4 (wire() writes LayerZero Labs + Horizen, 2 required) once MC has deployed it from /deploy-bridge-v3-fix. null = not deployed yet: new listings stay on `factory` (V3). When set, new listings, prepays and the worker pipeline use it; `factory` and priorFactories still resolve existing listings. dvns/endpoint: the 2-of-2 check (worker + bridge page)."
 }
