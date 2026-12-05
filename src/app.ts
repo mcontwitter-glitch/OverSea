@@ -30,6 +30,7 @@ else if (path === '/deploy-revshare-factory') import('./revsharedeploy');
 else if (path === '/deploy-btc-bridge') import('./btcbridgedeploy');
 else if (path === '/dvn-setup') import('./dvnsetup');
 else if (path === '/deploy-bridge-v3-fix') import('./bridgev3fixdeploy');
+else if (path === '/lilfoots-twins') import('./lilfootstwins');
 else if (path === '/deploy-bridge-v3') import('./bridgev3deploy');
 else if (path === '/launchpad' || /^\/launchpad\/[a-z0-9-]{3,40}$/.test(path)) import('./launchpad');
 else if (path === '/embed/mint' || /^\/embed\/mint\/[a-z0-9-]{3,40}$/.test(path)) import('./embed');

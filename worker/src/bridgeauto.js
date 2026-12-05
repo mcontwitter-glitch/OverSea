@@ -9,6 +9,7 @@
 import { createPublicClient, createWalletClient, http, fallback, parseAbi, parseEventLogs, keccak256, toBytes, pad, defineChain, formatEther } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { kput } from './kvput.js';
+import { checkMesh, checkRoute } from './dvncheck.js';
 
 const FAC = parseAbi([
   'error OneWayCollection()',
@@ -33,11 +34,15 @@ const LOOKBACK = 100000, MAXSPAN = 40000, LEASE_MS = 4 * 60 * 1000;
 const NOGAS = /insufficient funds|exceeds the balance|gas required exceeds allowance|insufficient balance/i;
 const lc = s => String(s || '').toLowerCase();
 const MAX_TX_PER_RUN = 8, MAX_TRIES = 6;
-// Current factory is used for new listPrepaid / deployMirror / wire. priorFactories stay in
-// /bridge/direct and the Listed-log scan so existing collections (Claymons, Winnie, any prior V3 listing) still resolve.
+// Current factory is used for new listPrepaid / deployMirror / wire: `factoryV4` (Labs + Horizen wiring) once MC's deployed address is
+// recorded in bridge.json, else `factory` (V3). `factory` and priorFactories stay in /bridge/direct and the Listed-log scan so existing
+// collections (Claymons, Winnie, any prior V3 listing) still resolve. A job pins the factory it used per chain (job.fac), so a config
+// switch mid-job never sends a step to a factory that does not own that escrow.
+const ZERO_ADDR = '0x' + '0'.repeat(40);
+const currentFactory = ch => (ch?.factoryV4 && lc(ch.factoryV4) !== ZERO_ADDR ? ch.factoryV4 : ch?.factory);
 const factoriesOf = ch => {
   const out = [], seen = new Set();
-  for (const a of [ch.factory, ...(ch.priorFactories || [])]) {
+  for (const a of [ch.factoryV4, ch.factory, ...(ch.priorFactories || [])]) {
     const x = lc(a); if (!x || x === '0x' + '0'.repeat(40) || seen.has(x)) continue;
     seen.add(x); out.push(a);
   }
@@ -73,6 +78,10 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
   async function advance(env, job, budget) {
     const c = await cfg(); const pk = env.BRIDGE_OPERATOR_PK; if (!pk) throw new Error('BRIDGE_OPERATOR_PK not set');
     const K = env.COLLECTIONS; const save = () => kput(K, 'bjob:' + job.slug, JSON.stringify(job));
+    // The factory this job uses on chain k: pinned on first use (native = the factory that listed it, remote = the one that deployed the mirror).
+    const facOf = k => (job.fac ??= {})[k] ||= currentFactory(c.chains[k]);
+    const read = (k, req) => mk(c, k).pub.readContract(req);
+    const holdDvn = async (what, probs) => { job.hold = `${what}: ${probs.slice(0, 4).join('; ')}${probs.length > 4 ? ` (+${probs.length - 4} more)` : ''}. Needs 2 required DVNs (LayerZero Labs + Horizen) on both ends; fix the config (or record factoryV4), then Retry.`.slice(0, 600); job.holdKind = 'dvn'; await save(); };
     // Send (or resume) one tx and return its receipt. Stored hash => no double-send after a crash.
     const tx = async (k, tag, args) => {
       const { pub, wal } = mk(c, k, pk);
@@ -82,14 +91,20 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
         if (r) job.pending = null; else throw new Error('pending tx not mined yet: ' + job.pending.hash);
       }
       if (budget.n-- <= 0) throw Object.assign(new Error('budget'), { budget: true });
-      const hash = await wal.writeContract({ address: c.chains[k].factory, abi: FAC, ...args }).catch(e => { if (NOGAS.test(String(e?.shortMessage || e?.message || e))) throw Object.assign(new Error(`operator wallet is out of gas on ${c.chains[k].name} (${tag}); top it up or wait for the gas drop`), { wait: true }); throw e; });
+      const hash = await wal.writeContract({ address: facOf(k), abi: FAC, ...args }).catch(e => { if (NOGAS.test(String(e?.shortMessage || e?.message || e))) throw Object.assign(new Error(`operator wallet is out of gas on ${c.chains[k].name} (${tag}); top it up or wait for the gas drop`), { wait: true }); throw e; });
       job.pending = { tag, hash, chain: k }; await save();
       const r = await pub.waitForTransactionReceipt({ hash, timeout: 120000 });
       job.pending = null; if (r.status !== 'success') throw new Error(`${tag} reverted (${hash})`); (job.gas ??= {})[tag] = Number(r.gasUsed); return r;
     };
     if (job.step === 'list') {
       const { pub } = mk(c, job.native);
-      const pre = await pub.readContract({ address: c.chains[job.native].factory, abi: FAC, functionName: 'getPrepaid', args: [job.dropId] });
+      // The creator prepaid on whichever factory was current at review time (V3 or V4): use that one.
+      let pre = null;
+      if (!job.fac?.[job.native]) for (const f of factoriesOf(c.chains[job.native])) {
+        const p = await pub.readContract({ address: f, abi: FAC, functionName: 'getPrepaid', args: [job.dropId] }).catch(() => null);
+        if (p && lc(p.payer) !== ZERO_ADDR && !p.used) { (job.fac ??= {})[job.native] = f; pre = p; break; }
+      }
+      if (!pre) pre = await pub.readContract({ address: facOf(job.native), abi: FAC, functionName: 'getPrepaid', args: [job.dropId] });
       if (lc(pre.payer) === lc('0x0000000000000000000000000000000000000000')) throw Object.assign(new Error('no prepayment found for this drop'), { fatal: true });
       job.eids = pre.eids.map(Number);
       const r = await tx(job.native, 'list', { functionName: 'listPrepaid', args: [job.dropId, job.nft] });
@@ -110,6 +125,10 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
         const amounts = []; for (const k of dsts) { const bal = await mk(c, k).pub.getBalance({ address: me }), need = await setupWei(k); amounts.push(need > bal ? need - bal : 0n); }
         const send = dsts.map((k, i) => [c.chains[k].eid, amounts[i]]).filter(([, a]) => a > 0n);
         if (send.length) {
+          // Never send gas over a Refuel route that is not 2-of-2 on both ends: the drop would be stranded with the message.
+          const probs = [];
+          for (const [eid] of send) { const k = keyByEid(c, eid); probs.push(...await checkRoute(c, read, job.native, k, { [job.native]: ref, [k]: c.chains[k].refuel })); }
+          if (probs.length) { await holdDvn('Refuel route not 2-of-2', probs); return job; }
           const args = [send.map(x => x[0]), send.map(x => x[1]), me];
           const fee = await mk(c, job.native).pub.readContract({ address: ref, abi: REF, functionName: 'quote', args });
           const nb = await mk(c, job.native).pub.getBalance({ address: me }), total = send.reduce((t, x) => t + x[1], 0n) + fee * 102n / 100n;
@@ -132,7 +151,13 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
         const others = keys().filter(o => o !== k);
         await tx(k, 'wire:' + k, { functionName: 'wire', args: [job.escrows[k], others.map(o => c.chains[o].eid), others.map(o => pad(job.escrows[o]))] });
         job.wired[k] = true; await save(); }
-      job.step = 'publish'; await save();
+      job.step = 'dvncheck'; await save();
+    }
+    // Hold (do not publish) unless every direction between this listing's escrows requires 2+ DVNs incl. LayerZero Labs + Horizen.
+    if (job.step === 'dvncheck') {
+      const probs = await checkMesh(c, read, keys(), job.escrows);
+      if (probs.length) { await holdDvn('DVN check failed after wiring', probs); return job; }
+      job.holdKind = undefined; job.dvnCheckedAt = new Date(now()).toISOString(); job.step = 'publish'; await save();
     }
     if (job.step === 'publish') {
       const col = { id: `${job.native}:${job.listingId}`, slug: job.slug, mirrorsSlug: job.slug, name: job.name, native: job.native, contracts: job.mirrors, escrows: job.escrows, img: job.img, fromBlock: job.fromBlock };
@@ -177,31 +202,31 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
   };
   const stateOf = j => {
     const done = j.step === 'done', n = (j.eids || []).length, m = Object.keys(j.mirrors || {}).length, w = Object.keys(j.wired || {}).length;
-    const state = done ? 'live' : j.hold ? 'held' : j.step === 'failed' ? 'failed' : j.waiting ? 'waiting-gas' : j.step === 'refuel' || j.step === 'list' ? 'queued' : j.step === 'mirrors' ? 'deploying' : j.step === 'wire' ? 'wiring' : 'publishing';
-    return { known: true, slug: j.slug, state, step: j.step, chains: n, mirrors: m, wired: w, message: state === 'waiting-gas' ? 'Waiting for gas to reach the deployer on a chain; this resumes automatically.' : state === 'held' ? 'MultiSea is checking your collection’s token range; an admin will resume this.' : state === 'failed' ? 'Deployment hit an error; MultiSea has been alerted and will retry.' : undefined };
+    const state = done ? 'live' : j.hold ? 'held' : j.step === 'failed' ? 'failed' : j.waiting ? 'waiting-gas' : j.step === 'refuel' || j.step === 'list' ? 'queued' : j.step === 'mirrors' ? 'deploying' : j.step === 'wire' || j.step === 'dvncheck' ? 'wiring' : 'publishing';
+    return { known: true, slug: j.slug, state, step: j.step, chains: n, mirrors: m, wired: w, message: state === 'waiting-gas' ? 'Waiting for gas to reach the deployer on a chain; this resumes automatically.' : state === 'held' ? (j.holdKind === 'dvn' ? 'MultiSea is securing the bridge routes (2 verifiers on every route); an admin will resume this.' : 'MultiSea is checking your collection’s token range; an admin will resume this.') : state === 'failed' ? 'Deployment hit an error; MultiSea has been alerted and will retry.' : undefined };
   };
   // Verify one Listed event against the chain, then queue a job at the `refuel` step. One job per native nft (bnft marker).
   async function enqueueListed(env, c, chain, a, block, txHash, factory) {
     const K = env.COLLECTIONS; const nft = lc(a.nft); const ch = c.chains[chain];
     const have = await K.get('bnft:' + chain + ':' + nft); if (have) return { slug: have, existing: true };
     const eids = a.eids.map(Number), ks = eids.map(e => keyByEid(c, e));
-    if (ks.length < 2 || ks.some(x => !x) || new Set(ks).size !== ks.length || ks[0] !== chain || ks.some(x => !c.chains[x].factory)) throw perm('listing chains are not all supported');
+    if (ks.length < 2 || ks.some(x => !x) || new Set(ks).size !== ks.length || ks[0] !== chain || ks.some(x => !currentFactory(c.chains[x]))) throw perm('listing chains are not all supported');
     const { pub } = mk(c, chain);
-    const fac = factory || ch.factory;
+    const fac = factory || currentFactory(ch);
     const esc = lc(await pub.readContract({ address: fac, abi: FAC, functionName: 'escrowOf', args: [a.nft] }));
     if (esc !== lc(a.escrow) || esc === '0x0000000000000000000000000000000000000000') throw perm('escrow does not match the factory registry');
     const prev = await findJobByNft(K, chain, nft); if (prev) { await kput(K, 'bnft:' + chain + ':' + nft, prev.slug); return { slug: prev.slug, existing: true }; }
     const meta = await readMeta(c, chain, nft); const slug = await resolveSlug(K, chain, nft, meta, Number(a.id));
     const job = { slug, name: meta.name, symbol: meta.symbol, supply: meta.supply, firstId: meta.firstId, baseURI: meta.baseURI, img: '', native: chain, nft, dropId: null,
       step: 'refuel', eids, listingId: Number(a.id), escrows: { [chain]: esc }, mirrors: { [chain]: nft }, fromBlock: { [chain]: Number(block) }, wired: {}, tries: 0,
-      direct: true, owner: lc(a.owner), listTx: txHash, note: meta.note || undefined, hold: meta.hold || undefined, createdAt: new Date(now()).toISOString() };
+      fac: { [chain]: fac }, direct: true, owner: lc(a.owner), listTx: txHash, note: meta.note || undefined, hold: meta.hold || undefined, createdAt: new Date(now()).toISOString() };
     await kput(K, 'bjob:' + slug, JSON.stringify(job)); await kput(K, 'bnft:' + chain + ':' + nft, slug);
     return { slug, existing: false, job };
   }
   // POST /bridge/direct {chain, tx}: public, safe because the Listed event is checked on-chain against the current factory or a prior one for this chain.
   async function enqueueDirect(env, { chain, tx }) {
     const c = await cfg(); const ch = c.chains[chain]; const K = env.COLLECTIONS;
-    if (!ch?.factory) throw perm('unsupported chain'); if (!/^0x[0-9a-fA-F]{64}$/.test(tx || '')) throw perm('bad tx hash');
+    if (!currentFactory(ch)) throw perm('unsupported chain'); if (!/^0x[0-9a-fA-F]{64}$/.test(tx || '')) throw perm('bad tx hash');
     const seen = await K.get('btx:' + chain + ':' + lc(tx), 'json'); if (seen) return directStatus(env, chain, seen.nft);
     const { pub } = mk(c, chain);
     const r = await pub.getTransactionReceipt({ hash: tx }).catch(() => null); if (!r) throw perm('transaction not found yet; wait for it to confirm', 404);
@@ -221,7 +246,7 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
   // Backstop (cron): scan recent Listed logs on every factory from the last stored block, enqueue anything without a job.
   async function scan(env) {
     const c = await cfg(); const K = env.COLLECTIONS; const out = {};
-    for (const [k, ch] of Object.entries(c.chains)) { if (!ch.factory) continue;
+    for (const [k, ch] of Object.entries(c.chains)) { if (!currentFactory(ch)) continue;
       const { pub } = mk(c, k); out[k] = { enqueued: [] };
       try {
         const head = Math.max(0, Number(await pub.getBlockNumber()) - 2);
@@ -280,11 +305,11 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
   // Admin view: jobs (with pause reasons) + the server wallet's balance on each chain and each factory's gas wallet (the listing fee lands there).
   async function status(env) {
     const c = await cfg(); const K = env.COLLECTIONS; const l = await K.list({ prefix: 'bjob:' });
-    const jobs = (await Promise.all(l.keys.map(k => K.get(k.name, 'json')))).filter(Boolean).map(j => ({ slug: j.slug, step: j.step, state: stateOf(j).state, direct: !!j.direct, nft: j.nft, native: j.native, err: j.err, tries: j.tries, pending: j.pending, waiting: j.waiting, waitingSince: j.waitingSince, hold: j.hold, note: j.note, mirrors: Object.keys(j.mirrors || {}), wired: Object.keys(j.wired || {}) }));
+    const jobs = (await Promise.all(l.keys.map(k => K.get(k.name, 'json')))).filter(Boolean).map(j => ({ slug: j.slug, step: j.step, state: stateOf(j).state, direct: !!j.direct, nft: j.nft, native: j.native, err: j.err, tries: j.tries, pending: j.pending, waiting: j.waiting, waitingSince: j.waitingSince, hold: j.hold, holdKind: j.holdKind, fac: j.fac, note: j.note, mirrors: Object.keys(j.mirrors || {}), wired: Object.keys(j.wired || {}) }));
     let operator = null, balances = {}, gasWallets = {}, scan = {};
     if (env.BRIDGE_OPERATOR_PK) { operator = privateKeyToAccount(env.BRIDGE_OPERATOR_PK).address;
       await Promise.all(Object.keys(c.chains).map(async k => { try { balances[k] = formatEther(await mk(c, k).pub.getBalance({ address: operator })) + ' ' + c.chains[k].native; } catch { balances[k] = 'unknown'; } })); }
-    await Promise.all(Object.keys(c.chains).map(async k => { const ch = c.chains[k]; if (ch.factory) { try { gasWallets[k] = await mk(c, k).pub.readContract({ address: ch.factory, abi: OPS, functionName: 'gasWallet' }); } catch { gasWallets[k] = 'unknown'; }
+    await Promise.all(Object.keys(c.chains).map(async k => { const ch = c.chains[k]; if (currentFactory(ch)) { try { gasWallets[k] = await mk(c, k).pub.readContract({ address: currentFactory(ch), abi: OPS, functionName: 'gasWallet' }); } catch { gasWallets[k] = 'unknown'; }
       scan[k] = { block: Number(await K.get('bscan:' + k)) || null, err: (await K.get('bscanerr:' + k)) || undefined }; } }));
     return { operator, operatorIsGasWallet: operator ? Object.values(gasWallets).every(g => lc(g) === lc(operator)) : null, balances, gasWallets, scan, jobs };
   }
@@ -301,5 +326,5 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
     return job;
   }
 
-  return { enqueue, enqueueDirect, enqueueListed, directStatus, readMeta, scan, run, advance, collections, status, retry };
+  return { currentFactory, enqueue, enqueueDirect, enqueueListed, directStatus, readMeta, scan, run, advance, collections, status, retry };
 }

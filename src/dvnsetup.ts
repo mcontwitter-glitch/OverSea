@@ -7,7 +7,11 @@ import { wallet, openConnect, onWallet, ensureChain, ensureAccount, vchain, read
 import { navHtml, bindNav } from './shell';
 import CHAINS from '../config/collections.json';
 import RAW from '../config/dvnsetup.json';
-import { plan, readEscrow, pairMismatches, remoteSendDone, probeDvns, describe, type Cfg, type EscrowLive, type Plan } from './dvnsetupsteps';
+import { plan, readEscrow, pairMismatches, remoteSendDone, probeDvns, describe, type Cfg, type EscrowLive, type Plan, type Step, type Extra } from './dvnsetupsteps';
+import FIXRAW from '../config/bridgefix.json';
+import { readRescue, planRescue, readSkip, skipSteps, skipDone, planRefuel, type FixCfg, type FixStep, type RescueState, type SkipState, type RefuelPlan } from './bridgefixsteps';
+const FIX = FIXRAW as unknown as FixCfg;
+const low = (a?: string) => String(a || '').toLowerCase();
 
 const cfg = RAW as unknown as Cfg;
 const ADMIN = cfg.admin;
@@ -26,7 +30,10 @@ type Coll = Cfg['collections'][number];
 let colls: Coll[] = cfg.collections.map(c => ({ ...c }));
 let paused: Record<string, string> = { apechain: 'ApeChain bridges are paused' };
 let disabledSlugs: string[] = [];
-type Row = { live?: EscrowLive; plan?: Plan; err?: string; busy?: string; ok?: string };
+type Row = { live?: EscrowLive; plan?: Plan; err?: string; busy?: string; ok?: string; rescue?: RescueState; skip?: SkipState; fix?: FixStep[]; summary?: string[]; gateFail?: string };
+type RRow = { live?: EscrowLive; skip?: SkipState; plan?: RefuelPlan; skipSteps?: FixStep[]; err?: string; busy?: string; ok?: string };
+const rrows: Record<string, RRow> = {}; // Refuel contract per chain
+const headAge: Record<string, number> = {}; // seconds since the chain's latest block
 const rows: Record<string, Row> = {}; // key = slug|chain
 const key = (slug: string, ch: string) => slug + '|' + ch;
 const probe: Record<string, string[] | undefined> = {};
@@ -45,28 +52,64 @@ async function loadSources() {
     }
   } catch { /* static list only */ }
 }
-const remoteBlocked = () => Object.fromEntries(Object.entries(paused).filter(([k]) => cfg.chains[k]).map(([k, v]) => [k, `${meta[k]?.name || k} is halted (${v}); not touched`]));
-const chainBlockedReason = (ch: string) => (paused[ch] ? `${meta[ch]?.name || ch} is halted (${paused[ch]}); not touched` : undefined);
+// A chain counts as halted if bridge.json pauses it OR its latest block is more than 30 minutes old.
+const chainBlockedReason = (ch: string) => (paused[ch] ? `${meta[ch]?.name || ch} is halted (${paused[ch]}); not touched`
+  : headAge[ch] > 1800 ? `${meta[ch]?.name || ch} has produced no block for ${Math.round(headAge[ch] / 60)} minutes (halted); not touched` : undefined);
+const remoteBlocked = () => Object.fromEntries(Object.keys(cfg.chains).map(k => [k, chainBlockedReason(k)]).filter(([, v]) => v));
+const ctlOf = (l?: EscrowLive) => !!l && low(l.owner) === low(ADMIN) && low(l.delegate) === low(ADMIN);
 
 async function readOne(c: Coll, ch: string) {
   const r = (rows[key(c.slug, ch)] ||= {});
-  try { r.live = await readEscrow(readClient(ch), cfg, ch, c.escrows[ch] as Address); r.err = ''; }
-  catch (e: any) { r.err = 'Could not read the chain: ' + (friendly(e, ch) || e?.message); r.live = undefined; }
+  try {
+    r.live = await readEscrow(readClient(ch), cfg, ch, c.escrows[ch] as Address); r.err = '';
+    const R = FIX.rescues[key(c.slug, ch)]; const g = FIX.apeGate;
+    if (R && low(R.escrow) === low(r.live.escrow)) r.rescue = await readRescue(readClient(ch) as any, cfg, ch, R, ADMIN);
+    if (g.slug === c.slug && g.chain === ch && low(g.escrow) === low(r.live.escrow)) r.skip = await readSkip(readClient(ch) as any, cfg, g, g.escrow);
+  } catch (e: any) { r.err = 'Could not read the chain: ' + (friendly(e, ch) || e?.message); r.live = undefined; }
 }
+async function readRefuel(ch: string) {
+  const rr = (rrows[ch] ||= {}); const a = FIX.refuel.contracts[ch] as Address; if (!a) return;
+  try { rr.live = await readEscrow(readClient(ch), cfg, ch, a); if (FIX.refuel.skip.chain === ch) rr.skip = await readSkip(readClient(ch) as any, cfg, FIX.refuel.skip, a); rr.err = ''; }
+  catch (e: any) { rr.err = 'Could not read the chain: ' + (friendly(e, ch) || e?.message); rr.live = undefined; }
+}
+const REFUEL_SKIP_MSG = 'cancel the 2 stuck Robinhood → Ethereum Refuel messages first (Ethereum row)';
+function replanRefuel() {
+  const lives: Record<string, EscrowLive | undefined> = {}; for (const ch of ORDER) lives[ch] = rrows[ch]?.live;
+  const sk = FIX.refuel.skip; const skRow = rrows[sk.chain]; const skOk = !!skRow?.skip && skipDone(sk, skRow.skip);
+  for (const ch of ORDER) { const rr = rrows[ch]; if (!rr?.live) { if (rr) rr.plan = undefined; continue; }
+    rr.plan = planRefuel(cfg, rr.live, ADMIN, { remoteBlocked: remoteBlocked(), chainBlocked: chainBlockedReason(ch), remoteSendDone: remoteSendDone(cfg, lives, ch), skipFirst: skOk ? undefined : REFUEL_SKIP_MSG });
+    rr.skipSteps = ch === sk.chain && rr.skip ? skipSteps(cfg, sk, rr.live.escrow, rr.skip, ctlOf(rr.live), 'stuck Robinhood → Ethereum Refuel message') : [];
+  }
+}
+const refuelSteps = (rr: RRow): FixStep[] => (rr.plan ? [...(rr.skipSteps || []), ...rr.plan.steps] : []);
+const refuelNext = (rr: RRow) => (rr.plan?.blocked ? undefined : refuelSteps(rr).find(s => s.needed && s.ready));
+const refuelLeft = (rr: RRow) => (rr.plan?.blocked ? 0 : refuelSteps(rr).filter(s => s.needed).length);
 function replan() {
   for (const c of colls) {
     const lives: Record<string, EscrowLive | undefined> = {}; for (const ch of Object.keys(c.escrows)) lives[ch] = rows[key(c.slug, ch)]?.live;
     const pm = pairMismatches(cfg, lives);
     for (const ch of Object.keys(c.escrows)) { const r = rows[key(c.slug, ch)]; if (!r?.live) { if (r) r.plan = undefined; continue; }
       const hint = c.owners?.[ch] || hints[r.live.escrow.toLowerCase()];
-      r.plan = plan(cfg, r.live, { remoteBlocked: remoteBlocked(), pairMismatch: pm[ch], chainBlocked: chainBlockedReason(ch), priorOwnerHint: hint as Address, remoteSendDone: remoteSendDone(cfg, lives, ch) }); }
+      // GB-34 extras: a rescue (Ohmies Base / Robinhood) or the ApeChain gate (Ohmies ApeChain) run between steps 1–2 and the conversion.
+      let extra: Extra | undefined; let chainBlocked = r.gateFail || chainBlockedReason(ch); r.fix = undefined; r.summary = undefined;
+      const R = FIX.rescues[key(c.slug, ch)]; const g = FIX.apeGate;
+      if (R) {
+        if (!r.rescue) chainBlocked ||= 'could not read the rescue state';
+        else { const rp = planRescue(cfg, ch, R, r.rescue, r.live, ADMIN); r.fix = rp.steps; r.summary = rp.summary; extra = { pending: rp.pending, blocked: rp.blocked, steps: rp.steps as Step[], label: `finish “${R.title}”` }; }
+      }
+      if (ch === g.chain) {
+        if (c.slug === g.slug) { if (!r.skip) chainBlocked ||= 'could not read the stuck-message lane'; else { const ss = skipSteps(cfg, g, g.escrow, r.skip, ctlOf(r.live), 'stuck Ohmies Robinhood → ApeChain message'); r.fix = ss; extra = { pending: !skipDone(g, r.skip), steps: ss as Step[], label: 'cancel the 2 stuck Ohmies Robinhood → ApeChain messages' }; } }
+        else { const gr = rows[key(g.slug, g.chain)]; if (!gr?.skip || !skipDone(g, gr.skip)) chainBlocked ||= 'ApeChain lock: the 2 stuck Ohmies Robinhood → ApeChain messages are cancelled first (Ohmies card on ApeChain)'; }
+      }
+      r.plan = plan(cfg, r.live, { remoteBlocked: remoteBlocked(), pairMismatch: pm[ch], chainBlocked, priorOwnerHint: hint as Address, remoteSendDone: remoteSendDone(cfg, lives, ch), extra }); }
   }
 }
 async function refreshAll() {
   loading = true; draw();
   await loadSources();
-  await Promise.all(colls.flatMap(c => Object.keys(c.escrows).map(ch => readOne(c, ch))));
-  replan();
+  await Promise.all(ORDER.map(async ch => { try { const b = await readClient(ch).getBlock(); headAge[ch] = Math.max(0, Date.now() / 1000 - Number(b.timestamp)); } catch { /* unknown: rely on bridge.json */ } }));
+  await Promise.all([...colls.flatMap(c => Object.keys(c.escrows).map(ch => readOne(c, ch))), ...ORDER.map(readRefuel)]);
+  replan(); replanRefuel();
   await Promise.all(ORDER.map(async ch => { const pub = readClient(ch); chainInfo[ch] = { gp: await pub.getGasPrice().catch(() => undefined), bal: await pub.getBalance({ address: ADMIN }).catch(() => undefined) }; }));
   for (const ch of ORDER) await runProbe(ch);
   loading = false; draw();
@@ -108,33 +151,54 @@ function escrowBlock(c: Coll, ch: string): string {
       <div class="mut small mono" style="margin-left:.2rem">now · send: ${esc(describe(x.send, cc))} · receive: ${esc(describe(x.recv, cc))}</div></li>`; }).join('');
   const done = !p.blocked && p.txLeft === 0;
   const steps = p.steps.map(s => `<li title="${esc(s.detail)}">${!s.needed ? '✓' : '○'} ${esc(s.label)}</li>`).join('');
-  return head + (p.blocked ? `<p class="err small">Blocked: ${esc(p.blocked)}</p>` : '') +
+  const R = FIX.rescues[key(c.slug, ch)];
+  const resc = R && r.summary ? `<div class="small" style="margin:.3rem 0"><b>${esc(R.title)}</b><ul style="margin:.2rem 0 0 1.1rem">${r.summary.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '';
+  return head + resc + (p.blocked ? `<p class="err small">Blocked: ${esc(p.blocked)}</p>` : '') +
     `<ul class="small" style="list-style:none;margin:.3rem 0">${rt}</ul>
      ${p.blocked ? '' : `<ol class="small" style="margin:.3rem 0 .3rem 1.1rem">${steps}</ol>`}
      ${done ? `<p class="ok small">✓ All routes use Labs + Horizen and the escrow is back with its factory.</p>` : ''}
      ${p.waiting && !p.blocked ? `<p class="mut small">Paused: ${esc(p.waiting)}.</p>` : ''}
      ${r.err ? `<p class="err small">${esc(r.err)}</p>` : ''}${r.busy ? `<p class="mut small"><span class="spin"></span> ${esc(r.busy)}</p>` : ''}${r.ok ? `<p class="ok small">${esc(r.ok)}</p>` : ''}
-     ${isAdmin() && !p.blocked && p.readyNow > 0 && !r.busy && !running && !loading && !probe[ch]?.length ? `<button class="pill sm" data-run="${esc(c.slug)}|${ch}">${p.txLeft === 5 ? 'Start' : 'Continue'} this escrow (${p.readyNow} ready, ${p.txLeft} left)</button>` : ''}`;
+     ${isAdmin() && !p.blocked && p.readyNow > 0 && !r.busy && !running && !loading && !probe[ch]?.length ? `<button class="pill sm" data-run="${esc(c.slug)}|${ch}">${p.txLeft === p.steps.length ? 'Start' : 'Continue'} this escrow (${p.readyNow} ready, ${p.txLeft} left)</button>` : ''}`;
 }
 
 function draw() {
   app.innerHTML = `${navHtml('launchpad')}<main class="page ld"><h1>Labs + Horizen DVN setup for existing collections</h1>
     <p>Moves every live existing-collection escrow (Ohmies, Winnie-the-Pooh, Claymons) to the same setup as the Islands bridge: <b>2 required verifiers, LayerZero Labs + Horizen, no optional ones</b>, on <b>both</b> the sending and the receiving side of every route. Labs refuses to sign when it is the only verifier (1/1) since Apr 19, 2026, so a second required verifier is what makes it sign again. Confirmations stay exactly as they are now, the same on both ends of each route. You sign every transaction from <span class="mono">${esc(ADMIN)}</span>. MultiSea sends nothing.</p>
     <div class="fcard small"><b>Order:</b> on every route the sending side is switched before the receiving side, so a message is never sent to one verifier while the receiver already demands two (the page pauses an escrow&apos;s receive step until the other chains&apos; send step is done).</div>
-    <div class="fcard small"><b>Per escrow, 5 transactions in order:</b> take ownership from its factory → set your wallet as LayerZero delegate → send config (all live routes at once) → receive config (all live routes at once, after the other chains&apos; send step) → give the escrow back to its factory. Each one is simulated first; if it would fail, your wallet is not asked. The page re-reads the chain after each step, switches your wallet to the right network, resumes where it stopped, and skips routes that already match.</div>
-    <div class="fcard small"><b>Messages already in flight are NOT fixed by this.</b> A message sent before its send side is converted was assigned to Labs only. After the receiving side requires Labs + Horizen it also needs Horizen&apos;s signature, which was never requested for it. That covers RH→Base #152 (nonce 1) and the two RH→Ape packets (nonces 1 and 2, which also wait for ApeChain to resume): they stay stuck until Horizen (and Labs) sign them manually. New messages sent after the send step are fine.</div>
+    <div class="fcard small"><b>Per escrow, 5 transactions in order</b> (plus the rescue / lock steps above on the Ohmies Base, Robinhood and ApeChain cards, which run after the delegate step and before the send config): take ownership from its factory → set your wallet as LayerZero delegate → send config (all live routes at once) → receive config (all live routes at once, after the other chains&apos; send step) → give the escrow back to its factory. Each one is simulated first; if it would fail, your wallet is not asked. The page re-reads the chain after each step, switches your wallet to the right network, resumes where it stopped, and skips routes that already match. An escrow converted earlier (your wallet is still its delegate) only needs the config steps, without the ownership round-trip.</div>
+    <div class="fcard small"><b>The 3 stuck Ohmies are handled here, before the conversion.</b> <b>Base card:</b> #152 (stuck Robinhood → Base) is delivered to the wallet that bridged it: your wallet temporarily becomes the only verifier for that one lane, verifies the real stuck message, commits and delivers it, then the original receive config is restored and read back. <b>Robinhood card:</b> #505 and #48 are released from the Robinhood escrow back to their senders, using an unused lane (ApeChain&apos;s id with your wallet as sender, so it can never collide with real ApeChain traffic): temporary peer + temporary verifier, release both, then the original config and peer are restored and read back. If a read-back does not match exactly, the page stops and sends nothing more on that escrow. <b>ApeChain card:</b> the first ApeChain action cancels the two original stuck messages (nonces 1 and 2, whose tokens were returned on Robinhood), and every ApeChain conversion stays locked until that is done. ApeChain stays blocked while it is halted. Every step re-reads the chain first and is skipped if already done.</div>
     <div class="fcard small"><b>Heads-up about new listings.</b> The factory&apos;s <span class="mono">wire()</span> still writes Labs-only config for <i>new</i> escrows, so a collection listed later needs this page again. For the escrows converted here, your wallet stays the LayerZero delegate, so a later <span class="mono">wire()</span> on them reverts instead of silently overwriting the setup. Rough gas for all 5 steps per escrow, measured on forks: ≈ 0.5M (≈ 0.6M once ApeChain is included). New bridge sends cost a little more because the sender pays both verifiers: about +0.3 to +1.2% on most routes and about +10 to +11% on routes into Ethereum (fork quotes).</div>
     ${!wallet.address ? `<div class="fcard cta"><button class="bbtn" data-act="connect">Connect wallet</button></div>`
       : !isAdmin() ? `<p class="mut small">Connected ${esc(short(wallet.address))}. Actions are only shown to the admin wallet.</p>` : `<p class="ok small">Admin wallet connected.</p>`}
     ${globalErr ? `<p class="err small">${esc(globalErr)}</p>` : ''}${loading ? `<p class="mut small"><span class="spin"></span> Reading every escrow from the chains…</p>` : ''}
-    <div style="display:grid;gap:1rem;margin-top:1rem">${ORDER.map(chainCard).join('')}</div>
+    <div style="display:grid;gap:1rem;margin-top:1rem">${ORDER.map(chainCard).join('')}${refuelCard()}</div>
     ${log ? `<pre class="fcard small" style="white-space:pre-wrap">${esc(log)}</pre>` : ''}</main>`;
   bindNav();
 }
 
+// Simulate, check gas money, ask the wallet, wait for the receipt. Nothing is sent if the simulation fails.
+async function sendTx(ch: string, step: { to: Address; data: `0x${string}`; label: string }, tag: string, setBusy: (s: string) => void, logName: string) {
+  const pub = readClient(ch);
+  setBusy(`Switching to ${meta[ch].name}…`); await ensureChain(ch);
+  const acc = await ensureAccount(); if (acc.toLowerCase() !== ADMIN.toLowerCase()) throw new Error('Your wallet switched to another account. Select the admin account.');
+  setBusy(`${tag}: simulating “${step.label}”…`);
+  let gas: bigint;
+  try { gas = await pub.estimateGas({ account: acc, to: step.to, data: step.data }); }
+  catch (e: any) { throw new Error(`${tag} (${step.label}) would fail, so nothing was sent: ${String(friendly(e, ch) || e?.shortMessage || e?.message).split('\n')[0].slice(0, 220)}`); }
+  const gp = await pub.getGasPrice(); const bal = await pub.getBalance({ address: acc }); const cost = (gas * 125n / 100n) * gp;
+  if (bal < cost) throw new Error(`Not enough ${meta[ch].native} on ${meta[ch].name} for this step: need ≈ ${fmt(cost)}, have ${fmt(bal)}.`);
+  setBusy(`${tag}: confirm “${step.label}” in your wallet (≈ ${fmt(cost)} ${meta[ch].native} gas)…`);
+  const w = createWalletClient({ account: acc, chain: vchain(ch), transport: custom(wallet.provider || (window as any).ethereum) });
+  const hash = await w.sendTransaction({ account: acc, chain: vchain(ch), to: step.to, data: step.data, gas: gas * 125n / 100n } as any);
+  log += `${meta[ch].name} ${logName} ${tag} ${step.label}: ${hash}\n`; setBusy(`${tag}: waiting for confirmation…`);
+  const rc = await pub.waitForTransactionReceipt({ hash });
+  if (rc.status !== 'success') throw new Error(`${tag} reverted on-chain (${hash}).`);
+  return hash;
+}
 async function runEscrow(slug: string, ch: string) {
-  const c = colls.find(x => x.slug === slug)!; const r = rows[key(slug, ch)]; const pub = readClient(ch); r.err = ''; r.ok = '';
-  for (let guard = 0; guard < 8; guard++) {
+  const c = colls.find(x => x.slug === slug)!; const r = rows[key(slug, ch)]; r.err = ''; r.ok = '';
+  for (let guard = 0; guard < 16; guard++) {
     r.busy = 'Reading the chain…'; draw(); await readOne(c, ch); replan();
     const p = r.plan!; if (!r.live || !p) throw new Error(r.err || 'Could not read this escrow.');
     if (p.blocked) throw new Error(p.blocked);
@@ -145,21 +209,9 @@ async function runEscrow(slug: string, ch: string) {
       break;
     }
     if (probe[ch]?.length) throw new Error('DVN check failed on this chain; nothing sent.');
-    r.busy = `Switching to ${meta[ch].name}…`; draw(); await ensureChain(ch);
-    const acc = await ensureAccount(); if (acc.toLowerCase() !== ADMIN.toLowerCase()) throw new Error('Your wallet switched to another account. Select the admin account.');
-    r.busy = `Step ${step.id}/5: simulating “${step.label}”…`; draw();
-    let gas: bigint;
-    try { gas = await pub.estimateGas({ account: acc, to: step.to, data: step.data }); }
-    catch (e: any) { throw new Error(`Step ${step.id} (${step.label}) would fail, so nothing was sent: ${String(friendly(e, ch) || e?.shortMessage || e?.message).split('\n')[0].slice(0, 220)}`); }
-    const gp = await pub.getGasPrice(); const bal = await pub.getBalance({ address: acc }); const cost = (gas * 125n / 100n) * gp;
-    if (bal < cost) throw new Error(`Not enough ${meta[ch].native} on ${meta[ch].name} for this step: need ≈ ${fmt(cost)}, have ${fmt(bal)}.`);
+    const tag = `Step ${p.steps.indexOf(step) + 1}/${p.steps.length}`;
     if (step.id === 1) { hints[r.live.escrow.toLowerCase()] = r.live.owner; localStorage.setItem(LS, JSON.stringify(hints)); }
-    r.busy = `Step ${step.id}/5: confirm “${step.label}” in your wallet (≈ ${fmt(cost)} ${meta[ch].native} gas)…`; draw();
-    const w = createWalletClient({ account: acc, chain: vchain(ch), transport: custom(wallet.provider || (window as any).ethereum) });
-    const hash = await w.sendTransaction({ account: acc, chain: vchain(ch), to: step.to, data: step.data, gas: gas * 125n / 100n } as any);
-    log += `${meta[ch].name} ${c.name} step ${step.id} ${step.label}: ${hash}\n`; r.busy = `Step ${step.id}/5: waiting for confirmation…`; draw();
-    const rc = await pub.waitForTransactionReceipt({ hash });
-    if (rc.status !== 'success') throw new Error(`Step ${step.id} reverted on-chain (${hash}).`);
+    const hash = await sendTx(ch, step, tag, s => { r.busy = s; draw(); }, c.name);
     // Re-read and confirm the step really took effect.
     r.busy = 'Confirming on-chain…'; draw();
     let okNow = false;
@@ -169,13 +221,62 @@ async function runEscrow(slug: string, ch: string) {
       else if (step.id === 2) okNow = l.delegate.toLowerCase() === ADMIN.toLowerCase();
       else if (step.id === 3) okNow = np.routes.filter(x => !x.skip).every(x => x.sendOk);
       else if (step.id === 4) okNow = np.routes.filter(x => !x.skip).every(x => x.recvOk);
+      else if (typeof step.id === 'string') { const f = r.fix?.find(x => x.id === step.id); okNow = !!f && f.done((r.rescue || r.skip) as any); }
       else okNow = l.owner.toLowerCase() !== ADMIN.toLowerCase();
       if (!okNow) await new Promise(res => setTimeout(res, 1500));
     }
-    if (!okNow) throw new Error(`Step ${step.id} was mined but the chain does not show the expected result. Stopped; re-open the page to re-check.`);
+    if (!okNow && step.gate) { // hard read-back gate: refuse to continue on this escrow
+      r.gateFail = `Read-back check FAILED after “${step.label}” (${hash}): the ${step.gate === 'peer' ? 'peer' : 'receive config'} on-chain does not match the recorded original. Stopped; nothing else will be sent on this escrow. Send this to MultiSea.`;
+      replan(); throw new Error(r.gateFail);
+    }
+    if (!okNow) throw new Error(`${tag} was mined but the chain does not show the expected result. Stopped; re-open the page to re-check.`);
   }
   r.busy = ''; await readOne(c, ch); replan();
   r.ok = r.plan && !r.plan.blocked && r.plan.txLeft === 0 ? `${c.name} on ${meta[ch].name} is done.` : '';
+}
+async function runRefuel(ch: string) {
+  const rr = rrows[ch]; rr.err = ''; rr.ok = '';
+  for (let guard = 0; guard < 8; guard++) {
+    rr.busy = 'Reading the chain…'; draw(); await Promise.all(ORDER.map(readRefuel)); replanRefuel();
+    if (!rr.live || !rr.plan) throw new Error(rr.err || 'Could not read the Refuel contract.');
+    if (rr.plan.blocked) throw new Error(rr.plan.blocked);
+    const step = refuelNext(rr);
+    if (!step) { if (refuelLeft(rr) > 0) { rr.busy = ''; rr.ok = `Paused: ${rr.plan.waiting || 'waiting for the previous step'}.`; draw(); return; } break; }
+    const all = refuelSteps(rr); const tag = `Refuel step ${all.indexOf(step) + 1}/${all.length}`;
+    const hash = await sendTx(ch, step, tag, s => { rr.busy = s; draw(); }, 'Refuel');
+    rr.busy = 'Confirming on-chain…'; draw();
+    let okNow = false;
+    for (let t = 0; t < 6 && !okNow; t++) {
+      await Promise.all(ORDER.map(readRefuel)); replanRefuel(); const act = rr.plan?.routes.filter(x => !x.skip) || [];
+      okNow = step.id.startsWith('skip-') ? !!rr.skip && rr.skip.lazy >= Number(step.id.slice(5)) : step.id === 'refuel-send' ? act.every(x => x.sendOk) : act.every(x => x.recvOk);
+      if (!okNow) await new Promise(res => setTimeout(res, 1500));
+    }
+    if (!okNow) throw new Error(`${tag} was mined (${hash}) but the chain does not show the expected result. Stopped; re-open the page to re-check.`);
+  }
+  rr.busy = ''; rr.ok = refuelLeft(rr) === 0 && !rr.plan?.blocked ? `Refuel on ${meta[ch].name} is done.` : '';
+}
+async function guardedRefuel(ch: string) {
+  if (running) return; running = true; globalErr = ''; draw();
+  try { if (!isAdmin()) throw new Error('Connect the admin wallet first.'); await runRefuel(ch); }
+  catch (e: any) { const rr = rrows[ch]; rr.err = friendly(e, ch) || e?.message || String(e); rr.busy = ''; }
+  running = false; draw();
+}
+function refuelCard(): string {
+  const items = ORDER.filter(ch => FIX.refuel.contracts[ch]).map(ch => {
+    const rr = rrows[ch] || {}; const m = meta[ch]; const cc = cfg.chains[ch]; const p = rr.plan;
+    const head = `<div style="margin-top:.9rem;padding-top:.6rem;border-top:1px solid rgba(255,255,255,.08)">${logo(ch)} <b>${esc(m.name)}</b> <a class="mono small" href="${esc(m.explorer)}/address/${esc(FIX.refuel.contracts[ch])}" target="_blank" rel="noopener">${esc(short(FIX.refuel.contracts[ch]))}</a></div>`;
+    if (rr.err && !p) return head + `<p class="err small">${esc(rr.err)}</p>`;
+    if (!p) return head + `<p class="mut small">Reading…</p>`;
+    const rt = p.routes.map(x => `<li>${esc(meta[x.remote]?.name || x.remote)}: ${x.skip ? `<span class="mut">skipped, ${esc(x.skip)}</span>` : `send ${x.sendOk ? '<span class="ok">✓</span>' : 'to do'}, receive ${x.recvOk ? '<span class="ok">✓</span>' : 'to do'}`}</li>`).join('');
+    const st = refuelSteps(rr).map(s => `<li title="${esc(s.detail)}">${!s.needed ? '✓' : '○'} ${esc(s.label)}</li>`).join('');
+    const left = refuelLeft(rr); const nx = refuelNext(rr);
+    return head + (p.blocked ? `<p class="err small">Blocked: ${esc(p.blocked)}</p>` : `<ul class="small" style="list-style:none;margin:.3rem 0">${rt}</ul><ol class="small" style="margin:.3rem 0 .3rem 1.1rem">${st}</ol>`)
+      + (!p.blocked && left === 0 ? `<p class="ok small">✓ Refuel on ${esc(m.name)} uses Labs + Horizen.</p>` : '') + (!p.blocked && left > 0 && !nx && p.waiting ? `<p class="mut small">Paused: ${esc(p.waiting)}.</p>` : '')
+      + (rr.err ? `<p class="err small">${esc(rr.err)}</p>` : '') + (rr.busy ? `<p class="mut small"><span class="spin"></span> ${esc(rr.busy)}</p>` : '') + (rr.ok ? `<p class="ok small">${esc(rr.ok)}</p>` : '')
+      + (isAdmin() && nx && !rr.busy && !running && !loading ? `<button class="pill sm" data-refuel="${ch}">Continue Refuel on ${esc(m.name)} (${left} left)</button>` : '');
+  }).join('');
+  return `<div class="fcard" style="display:block"><b style="font-size:1.1rem">Refuel (gas top-up on the destination)</b>
+    <p class="small mut">The new-listing pipeline sends gas to each chain through Refuel, so it must use Labs + Horizen too. First the two stuck Robinhood → Ethereum Refuel messages (nonces 1 and 2) are cancelled on Ethereum, because they can never be delivered; then each chain gets a send config and, after the other chains&apos; send, a receive config. You own the Refuel contracts directly, so there is no ownership step.</p>${items}</div>`;
 }
 async function guarded(slugs: [string, string][]) {
   if (running) return; running = true; globalErr = ''; draw();
@@ -188,6 +289,7 @@ async function guarded(slugs: [string, string][]) {
 app.addEventListener('click', e => {
   const t = e.target as HTMLElement;
   if (t.closest('[data-act="connect"]')) openConnect();
+  const f = t.closest<HTMLElement>('[data-refuel]'); if (f) guardedRefuel(f.dataset.refuel!);
   const b = t.closest<HTMLElement>('[data-run]'); if (b) { const [s, ch] = b.dataset.run!.split('|'); guarded([[s, ch]]); }
   const k = t.closest<HTMLElement>('[data-chain]'); if (k) { const ch = k.dataset.chain!; guarded(colls.filter(c => c.escrows[ch] && (rows[key(c.slug, ch)]?.plan?.txLeft || 0) > 0).map(c => [c.slug, ch] as [string, string])); }
 });

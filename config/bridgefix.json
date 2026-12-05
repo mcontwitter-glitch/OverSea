@@ -1,0 +1,93 @@
+{
+ "_comment": "GB-34 bridge fix: one-off rescue data for /dvn-setup (Ohmies #152 delivered on Base; #505 + #48 returned on Robinhood), the ApeChain gate (cancel Ohmies RH->Ape nonces 1 and 2 before any ApeChain conversion) and the Refuel section (cancel the 2 stuck RH->ETH Refuel messages, then Labs + Horizen). original = the escrow's stored receive config read on-chain on Dec 5, 2026 (restore target; the page refuses to continue unless the read-back matches exactly). Packets are the real PacketSent payloads from Robinhood. No keys.",
+ "admin": "0xb19F00e095B1387061d73751C772bbA848D196b1",
+ "rescues": {
+  "ohmies|base": {
+   "kind": "deliver",
+   "title": "Deliver Ohmies #152 on Base (the stuck RH → Base bridge)",
+   "escrow": "0x38697779d02b4508dCe4549B8671599c9070462D",
+   "srcEid": 30416,
+   "sender": "0x000000000000000000000000e3ebcb08697d6d8570f437d411aae4f66693dbbd",
+   "receiveLib": "0xc70AB6f32772f59fBfc23889Caf4Ba3376C84bAf",
+   "original": {
+    "confirmations": 20,
+    "requiredDVNCount": 1,
+    "optionalDVNCount": 0,
+    "optionalDVNThreshold": 0,
+    "requiredDVNs": [
+     "0x9e059a54699a285714207b43B055483E78FAac25"
+    ],
+    "optionalDVNs": []
+   },
+   "packets": [
+    {
+     "nonce": 1,
+     "tokenId": 152,
+     "to": "0xfc3f91BE0fC5425e97F10EB9Ae53545aa269c23c",
+     "packet": "0x010000000000000001000076d0000000000000000000000000e3ebcb08697d6d8570f437d411aae4f66693dbbd000075e800000000000000000000000038697779d02b4508dce4549b8671599c9070462d4ed954b80750c63f56a5373cac9029febd94e96c48bd2ba861931d7c66713fc8000000000000000000000000fc3f91be0fc5425e97f10eb9ae53545aa269c23c0000000000000000000000000000000000000000000000000000000000000098"
+    }
+   ]
+  },
+  "ohmies|robinhood": {
+   "kind": "return",
+   "title": "Return Ohmies #505 and #48 on Robinhood (stuck RH → ApeChain; ApeChain is halted)",
+   "escrow": "0xE3ebcb08697D6d8570F437D411aae4F66693DBBD",
+   "srcEid": 30312,
+   "receiveLib": "0xe1844c5D63a9543023008D332Bd3d2e6f1FE1043",
+   "original": {
+    "confirmations": 20,
+    "requiredDVNCount": 1,
+    "optionalDVNCount": 0,
+    "optionalDVNThreshold": 0,
+    "requiredDVNs": [
+     "0xd01ae6905d48315f7bE10C7330aeCF8360Ef5b12"
+    ],
+    "optionalDVNs": []
+   },
+   "originalPeer": "0x000000000000000000000000cba393689f65e4b1291db8fd71d8cb9d39a2ee12",
+   "items": [
+    {
+     "nonce": 1,
+     "tokenId": 505,
+     "to": "0x51a0cE4B5281C1f140855369b9204bb0A0F61100"
+    },
+    {
+     "nonce": 2,
+     "tokenId": 48,
+     "to": "0x49677B4f05458c9a0669d802180f503c2148809C"
+    }
+   ]
+  }
+ },
+ "apeGate": {
+  "slug": "ohmies",
+  "chain": "apechain",
+  "escrow": "0xCbA393689F65E4b1291db8fD71D8Cb9D39a2Ee12",
+  "srcEid": 30416,
+  "sender": "0x000000000000000000000000e3ebcb08697d6d8570f437d411aae4f66693dbbd",
+  "nonces": [
+   1,
+   2
+  ],
+  "why": "RH → ApeChain #505 (nonce 1) and #48 (nonce 2) were returned on Robinhood; their original messages must be cancelled on ApeChain before its receive side can ever verify them."
+ },
+ "refuel": {
+  "contracts": {
+   "ethereum": "0xE1f217F8E1c4310B7edBa5BdF5443b4fc1ff1aeb",
+   "base": "0xE1f217F8E1c4310B7edBa5BdF5443b4fc1ff1aeb",
+   "apechain": "0xc12FcB2107fF871f8F48c715f02e72c74B458da9",
+   "bnb": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419",
+   "robinhood": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419"
+  },
+  "skip": {
+   "chain": "ethereum",
+   "srcEid": 30416,
+   "sender": "0x000000000000000000000000f601e05639521dbff5c27cb0fb104c84ffffb419",
+   "nonces": [
+    1,
+    2
+   ],
+   "why": "Two RH → Ethereum gas drops (nonces 1 and 2, sent to MultiSea's own operator wallet) that Labs will never sign."
+  }
+ }
+}

@@ -4,7 +4,7 @@ import { formatEther, recoverMessageAddress, type Address } from 'viem';
 import { createSiweMessage, generateSiweNonce } from 'viem/siwe';
 import { wallet, openConnect, onWallet, API } from './wallet';
 import { esc } from './shell';
-import { bridgeCfg, pubFor, walletFor, NFT, FACTORY, sym, type BCfg } from './bridgekit';
+import { bridgeCfg, pubFor, walletFor, NFT, FACTORY, sym, curFactory, allFactories, type BCfg } from './bridgekit';
 import { oneWayReason } from './twoway';
 
 let S: any = null;
@@ -20,7 +20,7 @@ export async function mountListPay(el: HTMLElement) {
   async function loadFee() {
     const key = s.native + ':' + [...s.sel].sort().join(','); if (s.feeKey === key) return; s.feeKey = key; s.fee = null; draw();
     if (s.sel.size < 2) return;
-    try { const c = cfg.chains[s.native]; s.fee = await pubFor(c).readContract({ address: c.factory as Address, abi: FACTORY, functionName: 'listingFee', args: [eidsOf()] }); }
+    try { const c = cfg.chains[s.native]; s.fee = await pubFor(c).readContract({ address: curFactory(c), abi: FACTORY, functionName: 'listingFee', args: [eidsOf()] }); }
     catch { s.fee = null; } if (s.feeKey === key) draw();
   }
   function draw() {
@@ -92,16 +92,18 @@ export async function mountListPay(el: HTMLElement) {
     try {
       const c = cfg.chains[s.native]; const pub = pubFor(c); const w = await walletFor(c);
       const eids = eidsOf();
-      const ex = await pub.readContract({ address: c.factory as Address, abi: FACTORY, functionName: 'escrowOf', args: [s.nft as Address] });
+      // already listed on the current factory OR an older one (a V4 factory does not know V3 listings)
+      let ex = '0x0000000000000000000000000000000000000000';
+      for (const f of allFactories(c)) { const e = await pub.readContract({ address: f, abi: FACTORY, functionName: 'escrowOf', args: [s.nft as Address] }).catch(() => ex) as string; if (!/^0x0{40}$/i.test(e)) { ex = e; break; } }
       if (!/^0x0{40}$/i.test(ex)) { if (await track(true)) { s.busy = false; draw(); return; } throw new Error('This collection is already listed on MultiSea (escrow ' + ex + ').'); }
       s.msg = 'Checking the collection can bridge both ways…'; draw();
-      const oneWay = await oneWayReason(pub, s.nft as Address, wallet.address as Address, c.factory as Address);
+      const oneWay = await oneWayReason(pub, s.nft as Address, wallet.address as Address, curFactory(c));
       if (oneWay) throw new Error(oneWay);
-      const fee = await pub.readContract({ address: c.factory as Address, abi: FACTORY, functionName: 'listingFee', args: [eids] });
+      const fee = await pub.readContract({ address: curFactory(c), abi: FACTORY, functionName: 'listingFee', args: [eids] });
       s.msg = `Confirm ${fmt(fee)} ${N()} in your wallet…`; draw();
-      try { await pub.simulateContract({ account: wallet.address as Address, address: c.factory as Address, abi: FACTORY, functionName: 'list', args: [s.nft as Address, eids], value: fee * 103n / 100n }); }
+      try { await pub.simulateContract({ account: wallet.address as Address, address: curFactory(c), abi: FACTORY, functionName: 'list', args: [s.nft as Address, eids], value: fee * 103n / 100n }); }
       catch (e: any) { throw new Error('This listing would fail, so nothing was sent: ' + String(e.shortMessage || e.message).split('\n')[0].slice(0, 160)); }
-      const h = await w.writeContract({ address: c.factory as Address, abi: FACTORY, functionName: 'list', args: [s.nft as Address, eids], value: fee * 103n / 100n }); // 3% buffer, refunded
+      const h = await w.writeContract({ address: curFactory(c), abi: FACTORY, functionName: 'list', args: [s.nft as Address, eids], value: fee * 103n / 100n }); // 3% buffer, refunded
       const r = await pub.waitForTransactionReceipt({ hash: h }); if (r.status !== 'success') throw new Error('Transaction reverted');
       s.paid = h; s.cls = 'ok'; s.msg = `✓ Paid ${fmt(fee)} ${N()} (any extra was refunded). Telling MultiSea to deploy your mirrors…`; draw();
       let ok = false;

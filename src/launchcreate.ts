@@ -62,15 +62,15 @@ const isMc = () => st.mode === 'multichain';
 // MultiSea bridge listing for standard drops: the creator prepays the gas-only listing fee when signing for review.
 type BridgeCfg = Awaited<ReturnType<typeof import('./bridgekit').bridgeCfg>>;
 let BR: { cfg: BridgeCfg; fee: bigint | null; key: string } = { cfg: null, fee: null, key: '' };
-const brNative = () => { const c = BR.cfg; if (!c) return null; return Object.keys(st.chains).find(k => c.chains[k]?.factory) || null; };
-const brEids = () => { const c = BR.cfg!, n = brNative()!; return [n, ...Object.keys(c.chains).filter(k => k !== n && c.chains[k].factory)].map(k => c.chains[k].eid); };
+const brNative = () => { const c = BR.cfg; if (!c) return null; return Object.keys(st.chains).find(k => c.chains[k]?.factory || c.chains[k]?.factoryV4) || null; };
+const brEids = () => { const c = BR.cfg!, n = brNative()!; return [n, ...Object.keys(c.chains).filter(k => k !== n && (c.chains[k].factory || c.chains[k].factoryV4))].map(k => c.chains[k].eid); };
 async function brLoad() {
   if (isOrd() || isMc()) return;
   const kit = await import('./bridgekit'); BR.cfg = await kit.bridgeCfg();
   const n = brNative(); if (!BR.cfg || BR.cfg.network !== 'mainnet' || !n) return;
   const key = n + ':' + brEids().join(','); if (BR.key === key) return; BR.key = key;
   const c = BR.cfg.chains[n];
-  try { BR.fee = await kit.pubFor(c).readContract({ address: c.factory as `0x${string}`, abi: kit.FACTORY, functionName: 'listingFee', args: [brEids()] }); } catch { BR.fee = null; }
+  try { BR.fee = await kit.pubFor(c).readContract({ address: kit.curFactory(c), abi: kit.FACTORY, functionName: 'listingFee', args: [brEids()] }); } catch { BR.fee = null; }
   if (st.step === 5) render();
 }
 const brFmt = (w: bigint) => { const v = Number(w) / 1e18; return v < 0.0001 ? v.toPrecision(2) : v.toFixed(6).replace(/0+$/, ''); };
@@ -78,7 +78,7 @@ function bridgeCard() {
   if (isOrd() || isMc()) return '';
   brLoad();
   const c = BR.cfg, n = brNative(); if (!c || c.network !== 'mainnet' || !n) return '';
-  const names = Object.values(c.chains).filter(x => x.factory).map(x => x.name).join(', ');
+  const names = Object.values(c.chains).filter(x => x.factory || x.factoryV4).map(x => x.name).join(', ');
   return `<div class="fcard small"><label class="ldagree"><input type="checkbox" data-bridge ${st.bridge ? 'checked' : ''}> <b>List on the MultiSea bridge</b> so holders can move NFTs across ${esc(names)}</label>
    <p class="mut">You pay only the gas MultiSea spends deploying your escrow and mirrors: <b>${BR.fee != null ? brFmt(BR.fee) + ' ' + esc(c.chains[n].native || 'ETH') : 'loading…'}</b> on ${esc(c.chains[n].name)}, paid when you sign for review together with IPFS pinning. If the drop is rejected, it's refunded.</p></div>`;
 }
@@ -434,9 +434,9 @@ async function submit() {
       try {
         const kit = await import('./bridgekit'); const { keccak256, toBytes } = await import('viem');
         const n = brNative()!, c = BR.cfg.chains[n], pub = kit.pubFor(c), w = await kit.walletFor(c), eids = brEids(), dropId = keccak256(toBytes(st.slug));
-        const fee = await pub.readContract({ address: c.factory as `0x${string}`, abi: kit.FACTORY, functionName: 'listingFee', args: [eids] });
+        const fee = await pub.readContract({ address: kit.curFactory(c), abi: kit.FACTORY, functionName: 'listingFee', args: [eids] });
         msg = `Confirm the bridge listing gas (${brFmt(fee)} ${c.native || 'ETH'}) in your wallet…`; msgCls = 'mut'; render();
-        const h = await w.writeContract({ address: c.factory as `0x${string}`, abi: kit.FACTORY, functionName: 'prepay', args: [dropId, eids], value: fee * 103n / 100n });
+        const h = await w.writeContract({ address: kit.curFactory(c), abi: kit.FACTORY, functionName: 'prepay', args: [dropId, eids], value: fee * 103n / 100n });
         if ((await pub.waitForTransactionReceipt({ hash: h })).status !== 'success') throw new Error('Bridge prepay reverted');
         bridgePrepay = { chain: n, dropId, eids, tx: h };
       } catch (er: any) { subBusy = false; msg = er?.code === 4001 ? 'Bridge listing payment rejected in wallet. Untick it to submit without the bridge.' : 'Bridge listing payment failed: ' + errMsg(er); msgCls = 'err'; render(); return; }

@@ -4,6 +4,8 @@
 // API keys are issued by a MultiSea admin only. The secret is shown once; only its SHA-256 is stored.
 // KV (COLLECTIONS): partner:<id>, partnerkey:<hash>, partner:origins, partnercap:<id>:<day>,
 // pmod:<ts>:<slug>, plus existing ldrop:/col:/bjob: records.
+// New listings / prepays go to MultiSeaFactoryV4 (2-of-2 DVN wiring) once its address is recorded in bridge.json, else the V3 `factory`.
+const curFac = ch => (ch?.factoryV4 && !/^0x0{40}$/i.test(ch.factoryV4) ? ch.factoryV4 : ch?.factory);
 import { keccak256, toBytes, encodeFunctionData, parseAbi, parseEventLogs, createPublicClient, http, fallback } from 'viem';
 
 export const KEY_PREFIX_LIVE = 'ms_live_';
@@ -169,17 +171,17 @@ export function makePartner({ LP, chains, lc, bad, ADDR, HASH, admins, requireSe
     return r.json();
   }
   function eidsFor(c, native) {
-    const keys = Object.keys(c.chains || {}).filter(k => c.chains[k]?.factory);
+    const keys = Object.keys(c.chains || {}).filter(k => curFac(c.chains[k]));
     if (!keys.includes(native)) bad('no MultiSea factory on ' + native);
     return [native, ...keys.filter(k => k !== native)].map(k => Number(c.chains[k].eid));
   }
   async function listingFee(env, native, eids) {
     if (feeOf) return feeOf(native, eids);
-    const c = await cfg(env); const ch = c.chains[native]; if (!ch?.factory) bad('no factory on ' + native);
+    const c = await cfg(env); const ch = c.chains[native]; const fac = curFac(ch); if (!fac) bad('no factory on ' + native);
     const urls = [ch.rpc, ...(ch.rpcs || [])].filter(Boolean);
     const pub = createPublicClient({ transport: urls.length > 1 ? fallback(urls.map(u => http(u, { timeout: 10000, retryCount: 0 }))) : http(ch.rpc, { timeout: 15000 }) });
-    const fee = await pub.readContract({ address: ch.factory, abi: FAC_ABI, functionName: 'listingFee', args: [eids] });
-    return { factory: ch.factory, fee: fee.toString(), eids, chainId: ch.chainId, native: ch.native };
+    const fee = await pub.readContract({ address: fac, abi: FAC_ABI, functionName: 'listingFee', args: [eids] });
+    return { factory: fac, fee: fee.toString(), eids, chainId: ch.chainId, native: ch.native };
   }
   async function receipt(env, chain, tx) {
     if (receiptOf) return receiptOf(chain, tx);

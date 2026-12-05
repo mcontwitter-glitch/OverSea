@@ -1,0 +1,16 @@
+{
+  "_comment": "GB-34: 5 Lil Foots bridged Abstract -> Base whose Base side was never delivered. MC (DEFAULT_ADMIN of the Base twin) grants himself MINTER_ROLE, mints each twin to the payload recipient of the original bridge (the address the sender chose), then revokes the role. Originals stay locked on Abstract, exactly as after a delivered bridge.",
+  "admin": "0xb19F00e095B1387061d73751C772bbA848D196b1",
+  "chain": "base",
+  "twin": "0x1Ec054906b4A45DeBa936Aa88492D725cb06508e",
+  "collection": "0x22Fc5BB9810Ef92db35acCea463693331bcD0A8A",
+  "originEid": 30324,
+  "adminWasMinter": false,
+  "items": [
+    { "tokenId": 3973, "to": "0x4c9532Cf47089F4b24bf7B14F7B52440b215c619", "uri": "ipfs://QmeY3guj7YMSDLbByqhU7ESDCXSsXenJtUAaxKKtkerChd/3973", "abstractTx": "0x882ea1f0751c198a4ddf78252eff63a93d6a156f1680e1d4d196f51f8d695ae8", "lockId": "0xcfdbf0af26a7f60710707b6b463263f4b4146835617919319e5b517f4cbb0cdb" },
+    { "tokenId": 575, "to": "0xC8584C2e978e6b38c96717C9E0549a31195Bdad7", "uri": "ipfs://QmeY3guj7YMSDLbByqhU7ESDCXSsXenJtUAaxKKtkerChd/575", "abstractTx": "0xda97c440b721304fda0fc34ab0ea892b9da77ecd609ff28f4d319906c4c3c09d", "lockId": "0x8e36d7d59a1510fe05d40546e9affad2b3162e9064e58d01f37132301d42176c" },
+    { "tokenId": 2619, "to": "0x81c1Fa324BD24d8315AEbB66772E407e8747F211", "uri": "ipfs://QmeY3guj7YMSDLbByqhU7ESDCXSsXenJtUAaxKKtkerChd/2619", "abstractTx": "0x84e7a119d3e9b731559c500149b6bf4ee59f2a7d5c0ed4e863a770d2ec0eb73e", "lockId": "0x5ddb74b4ddbc78d44e9ba2d871b92ff1f2a9605a5ebfeb19a7c5c3f34b2561e0" },
+    { "tokenId": 3817, "to": "0x5BA5433cdfD0160A638595f3bE829fF4d3468753", "uri": "ipfs://QmeY3guj7YMSDLbByqhU7ESDCXSsXenJtUAaxKKtkerChd/3817", "abstractTx": "0x4619c35f4c55d1564ef54abe90f4bb05cc1f795fb1e90230451751334a26ea08", "lockId": "0x2bd9543cbe7ad4fe0b9f02621e44b23bb2b834b6fd2d3a564ca8bc0497561b93" },
+    { "tokenId": 215, "to": "0xF048f299b264Cf7f8C69Cc08a01fBBbF0556a5eF", "uri": "ipfs://QmeY3guj7YMSDLbByqhU7ESDCXSsXenJtUAaxKKtkerChd/215", "abstractTx": "0xbdd980ca28d6525f43982ba47caadef9511141a581e033a5a8c659d5043f39c8", "lockId": "0x80a45879556b80e25a0e5544882a6080b0ad51770fdaac06e28cd048478572c8" }
+  ]
+}

@@ -7,8 +7,13 @@ import { chainPicker } from './chainpick';
 import { SOLANA_ON, SOL_SOON, onSolanaFlag } from './solflag';
 import { chainPaused } from './bridgeflag';
 export type BCfg = { network: string; mode: string; feeWallet: string; supportedChains: number; lzGas: number; pausedChains?: Record<string, string>; tiers?: { min: number; max: number; eth: string; label?: string }[];
-  chains: Record<string, { name: string; chainId: number; eid: number; rpc: string; explorer: string; factory: string | null; logo: string; native?: string; lzScan?: string }>;
+  chains: Record<string, { name: string; chainId: number; eid: number; rpc: string; explorer: string; factory: string | null; factoryV4?: string | null; priorFactories?: string[]; endpoint?: string; dvns?: { labs: string; horizen: string }; refuel?: string; logo: string; native?: string; lzScan?: string }>;
   collections: { id: string; slug: string; mirrorsSlug: string; name: string; native: string; contracts: Record<string, Address>; escrows: Record<string, Address>; img: string; fromBlock: Record<string, number>; kind?: 'omni'; cid?: `0x${string}`; supply?: number }[] };
+type BChain = BCfg['chains'][string];
+/** New listings / prepays go to MultiSeaFactoryV4 (Labs + Horizen wiring) once its address is recorded in bridge.json, else the V3 `factory`. */
+export const curFactory = (c: BChain): Address => ((c.factoryV4 && !/^0x0{40}$/i.test(c.factoryV4) ? c.factoryV4 : c.factory) || '0x0000000000000000000000000000000000000000') as Address;
+/** Every factory that may already hold a listing on this chain (current first). */
+export const allFactories = (c: BChain): Address[] => [...new Set([c.factoryV4, c.factory, ...(c.priorFactories || [])].filter((a): a is string => !!a && !/^0x0{40}$/i.test(a)).map(a => a.toLowerCase()))] as Address[];
 let cfgP: Promise<BCfg | null> | null = null;
 // Static config + collections the server auto-listed from creator prepayments (GET /bridge/collections) on mainnet.
 export const bridgeCfg = (): Promise<BCfg | null> => (cfgP ??= fetch('/bridge.json', { cache: 'no-cache' }).then(r => (r.ok ? r.json() : null)).catch(() => null).then(async (c: BCfg | null) => {
@@ -39,6 +44,30 @@ const chainOf = (c: BCfg['chains'][string]) => defineChain({ id: c.chainId, name
 export const pubFor = (c: BCfg['chains'][string]) => createPublicClient({ chain: chainOf(c), transport: http(new URL(c.rpc, location.origin).href) });
 // Reads: same fallback as the rest of the site (Worker /rpc/:chain, then public RPCs). Writes still go through the wallet.
 const reader = (key: string, c: BCfg['chains'][string]) => { try { return readClient(key); } catch { return pubFor(c); } };
+// 2-of-2 route check (GB-34): LayerZero Labs refuses to sign 1-of-1 setups since Apr 19, 2026, so a bridge over a route whose send
+// side (source escrow) or receive side (destination escrow) requires fewer than 2 DVNs would be stuck forever. Reads the effective
+// config (defaults resolved). '' = OK. Cached per route for 2 minutes. Chains without endpoint data in bridge.json are not checked.
+const DVN_ABI = parseAbi(['function getSendLibrary(address,uint32) view returns (address)', 'function getReceiveLibrary(address,uint32) view returns (address,bool)',
+  'function getUlnConfig(address,uint32) view returns ((uint64 confirmations,uint8 requiredDVNCount,uint8 optionalDVNCount,uint8 optionalDVNThreshold,address[] requiredDVNs,address[] optionalDVNs))']);
+const DVN_CACHE = new Map<string, { at: number; p: Promise<string> }>();
+export const ROUTE_BLOCKED = 'This route is paused: it is not yet secured by 2 verifiers (LayerZero Labs + Horizen), so a bridge sent now would get stuck. Nothing was sent; please try again later.';
+export function routeDvnBlock(cfg: BCfg, from: string, to: string, srcOApp: Address, dstOApp: Address): Promise<string> {
+  const S = cfg.chains[from], D = cfg.chains[to];
+  if (!S?.endpoint || !D?.endpoint || !srcOApp || !dstOApp) return Promise.resolve('');
+  const k = `${from}:${srcOApp}>${to}:${dstOApp}`.toLowerCase(); const hit = DVN_CACHE.get(k);
+  if (hit && Date.now() - hit.at < 120_000) return hit.p;
+  const p = (async () => {
+    try {
+      const ps = reader(from, S), pd = reader(to, D);
+      const sl = await ps.readContract({ address: S.endpoint as Address, abi: DVN_ABI, functionName: 'getSendLibrary', args: [srcOApp, D.eid] }) as Address;
+      const su = await ps.readContract({ address: sl, abi: DVN_ABI, functionName: 'getUlnConfig', args: [srcOApp, D.eid] }) as any;
+      const [rl] = await pd.readContract({ address: D.endpoint as Address, abi: DVN_ABI, functionName: 'getReceiveLibrary', args: [dstOApp, S.eid] }) as [Address, boolean];
+      const ru = await pd.readContract({ address: rl, abi: DVN_ABI, functionName: 'getUlnConfig', args: [dstOApp, S.eid] }) as any;
+      return Number(su.requiredDVNCount) >= 2 && su.requiredDVNs.length >= 2 && Number(ru.requiredDVNCount) >= 2 && ru.requiredDVNs.length >= 2 ? '' : ROUTE_BLOCKED;
+    } catch { DVN_CACHE.delete(k); return 'Could not confirm this route is secured by 2 verifiers (network read failed). Nothing was sent; try again in a moment.'; }
+  })();
+  DVN_CACHE.set(k, { at: Date.now(), p }); return p;
+}
 function idsFromOwnersSnap(snap: any, chain: string, walletAddr: string): number[] {
   if (!snap || snap.v !== 1 || !Array.isArray(snap.addrs) || !Array.isArray(snap.chains?.[chain]?.o)) return [];
   const want = walletAddr.toLowerCase();
@@ -287,6 +316,8 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     if (isSol(s.to)) { try { const r = (s.recip && SX!.isSolAddr(s.recip)) ? s.recip : solMe() || '11111111111111111111111111111111';
       const [p, lz] = await reader(s.from, cfg.chains[s.from]).readContract({ address: SX!.moverOf(s.from), abi: SX!.MOVER, functionName: 'quoteToSolana', args: [C().cid!, BigInt(s.sel ?? 1), SX!.sol32(r)] }) as [bigint, bigint];
       s.quote = { p, lz }; } catch (e: any) { s.quote = null; s.status = 'Fee quote unavailable: ' + (e.shortMessage || e.message); s.cls = 'err'; } return draw(); }
+    { const blk = await routeDvnBlock(cfg, s.from, s.to, C().escrows[s.from] as Address, C().escrows[s.to] as Address);
+      if (blk) { s.quote = null; s.status = blk; s.cls = 'err'; return draw(); } }
     try {
       const c = cfg.chains[s.from]; const pub = reader(s.from, c); const to = (s.recip || wallet.address || cfg.feeWallet) as Address;
       const [p, lz] = C().kind === 'omni' ? await pub.readContract({ address: C().escrows[s.from], abi: OMNI, functionName: 'quoteMove', args: [C().cid!, cfg.chains[s.to].eid, BigInt(s.sel ?? 1), to] })
@@ -305,6 +336,8 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     const to = (s.recip || wallet.address) as Address;
     if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { s.status = 'Recipient must be a 0x address.'; s.cls = 'err'; return draw(); }
     s.busy = true; s.link = ''; s.status = 'Checking…'; s.cls = 'mut'; draw();
+    { const blk = await routeDvnBlock(cfg, s.from, s.to, C().escrows[s.from] as Address, C().escrows[s.to] as Address);
+      if (blk) { s.status = blk; s.cls = 'err'; s.busy = false; return draw(); } }
     const ctx: { chain?: string; native?: string; need?: bigint; have?: bigint; blocked?: string } = { chain: cfg.chains[s.from].name, native: N() };
     try {
       const c = cfg.chains[s.from]; const pub = reader(s.from, c); const token = C().contracts[s.from]; const escrow = C().escrows[s.from]; const id = BigInt(s.sel);

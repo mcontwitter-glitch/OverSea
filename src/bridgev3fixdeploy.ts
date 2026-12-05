@@ -1,82 +1,104 @@
-// /deploy-bridge-v3-fix — the bridge admin wallet deploys + configures MultiSeaFactoryV3 on each chain from his own browser wallet.
+// /deploy-bridge-v3-fix — the bridge admin wallet deploys + configures MultiSea bridge factories on each chain from his own browser wallet.
+// Two sections: MultiSeaFactoryV4 (new listings wired with LayerZero Labs + Horizen as 2 required DVNs) and the earlier V3 fix.
 // No server key. Per chain, 7 transactions in order; each is re-simulated on-chain right before the wallet is asked, and a step that
-// is already done on-chain is skipped (so you can stop and resume). Nothing here changes bridge.json: switching the site to V3 is a separate step.
-import { createWalletClient, custom, formatEther, formatGwei, type Address, type Hex } from 'viem';
+// is already done on-chain is skipped (so you can stop and resume). Nothing here changes bridge.json: pointing new listings at the
+// new factory is a separate step (MultiSea records the addresses as `factoryV4` once every chain verifies).
+import { createWalletClient, custom, formatEther, formatGwei, type Address } from 'viem';
 import { wallet, openConnect, onWallet, ensureChain, ensureAccount, vchain, readClient, friendly, esc } from './wallet';
 import { navHtml, bindNav } from './shell';
 import CFG from '../config/collections.json';
-import { A, ADMIN, stepsFor, readLive, doneSteps, verifyChain, type Live, type State } from './bridgev3fixsteps';
+import { A, ADMIN, stepsFor, readLive, doneSteps, verifyChain, type Live, type State, type Step } from './bridgev3fixsteps';
+import { A4, stepsFor4, doneSteps4, verifyChain4 } from './bridgev4steps';
 
 const chains = CFG.chains as Record<string, { name: string; native: string; explorer: string }>;
-const KEYS = Object.keys(A.chains) as string[];
-const GAS_UNITS = 7_300_000n; // all 7 steps, measured on forks of every chain (7.21M) + headroom
 const logo = (k: string) => `<img class="cl" src="/logos/${k}.svg" alt="">`;
 const app = document.getElementById('app')!;
-document.title = 'Deploy the Ohmies bridge factory · MultiSea';
+document.title = 'Deploy the MultiSea bridge factory · MultiSea';
 const isAdmin = () => !!wallet.address && wallet.address.toLowerCase() === ADMIN.toLowerCase();
-const LS = 'multisea.bridgev3fix';
-type Row = { st: State; live?: Live; done: Record<number, boolean>; verified?: string[]; bal?: bigint; gp?: bigint; busy?: string; err?: string; loading: boolean; ok?: string };
-const rows: Record<string, Row> = {}; let saved: Record<string, State> = {}; let log = '';
-try { saved = JSON.parse(localStorage.getItem(LS) || '{}'); } catch {}
-for (const k of KEYS) rows[k] = { st: saved[k] || {}, done: {}, loading: true };
-const persist = () => { const o: Record<string, State> = {}; for (const k of KEYS) o[k] = rows[k].st; localStorage.setItem(LS, JSON.stringify(o)); };
 const short = (a?: string) => (a ? a.slice(0, 8) + '…' + a.slice(-6) : '—');
 const fmt = (w: bigint) => { const [a, b = ''] = formatEther(w).split('.'); return a + (b ? '.' + b.slice(0, 6).replace(/0+$/, '') : ''); };
 
-async function refresh(k: string) {
-  const r = rows[k]; const pub = readClient(k);
+type Row = { st: State; live?: Live; done: Record<number, boolean>; verified?: string[]; bal?: bigint; gp?: bigint; busy?: string; err?: string; loading: boolean; ok?: string };
+type Gen = { id: 'v4' | 'v3'; art: any; LS: string; gas: bigint; rows: Record<string, Row>; keys: string[];
+  steps: (k: string, l: Live, st: State) => Step[]; done: (k: string, l: Live, st: State, pub: any) => Promise<Record<number, boolean>>; verify: (k: string, l: Live, st: State, pub: any) => Promise<string[]> };
+// ApeChain is listed last: it is halted (no blocks since Dec 2, 2026), so its steps can only run once it produces blocks again.
+const order = (ks: string[]) => [...ks.filter(k => k !== 'apechain'), ...ks.filter(k => k === 'apechain')];
+function mkGen(id: Gen['id'], art: any, LS: string, gas: bigint, steps: Gen['steps'], done: Gen['done'], verify: Gen['verify']): Gen {
+  const keys = order(Object.keys(art.chains)); let saved: Record<string, State> = {};
+  try { saved = JSON.parse(localStorage.getItem(LS) || '{}'); } catch {}
+  const rows: Record<string, Row> = {}; for (const k of keys) rows[k] = { st: saved[k] || {}, done: {}, loading: true };
+  return { id, art, LS, gas, rows, keys, steps, done, verify };
+}
+// GAS: all 7 steps measured on forks of every chain (V3 7.21M, V4 7.42M) + headroom.
+const G4 = mkGen('v4', A4, 'multisea.bridgev4', 7_600_000n, stepsFor4, doneSteps4, verifyChain4);
+const G3 = mkGen('v3', A, 'multisea.bridgev3fix', 7_300_000n, stepsFor, doneSteps, verifyChain);
+const GENS: Record<string, Gen> = { v4: G4, v3: G3 };
+const persist = (g: Gen) => { const o: Record<string, State> = {}; for (const k of g.keys) o[k] = g.rows[k].st; localStorage.setItem(g.LS, JSON.stringify(o)); };
+let log = '';
+
+async function refresh(g: Gen, k: string) {
+  const r = g.rows[k]; const pub = readClient(k);
   try {
-    r.live = r.live || await readLive(k, A.chains[k].liveFactory, pub);
-    r.done = await doneSteps(k, r.live, r.st, pub);
+    r.live = r.live || await readLive(k, g.art.chains[k].liveFactory, pub);
+    r.done = await g.done(k, r.live, r.st, pub);
     r.gp = await pub.getGasPrice().catch(() => r.gp);
     r.bal = await pub.getBalance({ address: ADMIN }).catch(() => r.bal);
-    r.verified = r.done[7] && r.done[4] && r.done[5] ? await verifyChain(k, r.live, r.st, pub) : undefined;
+    r.verified = r.done[7] && r.done[4] && r.done[5] && r.done[6] ? await g.verify(k, r.live, r.st, pub) : undefined;
     r.err = '';
   } catch (e: any) { r.err = 'Could not read the chain: ' + (friendly(e, k) || e?.message); }
   r.loading = false; draw();
 }
-const needOf = (r: Row) => (r.gp ? (GAS_UNITS * r.gp * 13n) / 10n : 0n);
 const stepsLeft = (r: Row) => [1, 2, 3, 4, 5, 6, 7].filter(i => !r.done[i]).length;
+const okKeys = (g: Gen) => g.keys.filter(k => g.rows[k].verified && g.rows[k].verified!.length === 0);
+
+function grid(g: Gen) {
+  return `<div class="ldchgrid">${g.keys.map(k => {
+    const r = g.rows[k]; const c = chains[k] || { name: k, native: 'ETH', explorer: '' }; const need = r.gp ? (g.gas * r.gp * 13n) / 10n : 0n; const short_ = r.bal != null && need > r.bal;
+    const left = stepsLeft(r); const names = r.live ? g.steps(k, r.live, r.st) : [];
+    return `<div class="fcard ldchrow ${left === 0 && r.verified?.length === 0 ? 'on' : ''}">${logo(k)}<b>${esc(c.name)}</b>
+      <div class="mut small">Gas wallet balance ${r.bal != null ? esc(fmt(r.bal)) : '…'} ${esc(c.native)} · needs ≈ ${r.gp ? esc(fmt(need)) : '…'} (gas ${r.gp ? esc(formatGwei(r.gp)) : '…'} gwei, 30% margin)</div>
+      ${k === 'apechain' ? '<p class="mut small">ApeChain is halted (no blocks since Dec 2, 2026). Do it once it runs again.</p>' : ''}
+      ${short_ ? `<p class="err small">Short by ${esc(fmt(need - r.bal!))} ${esc(c.native)}: send that to ${esc(short(ADMIN))} on ${esc(c.name)} first.</p>` : ''}
+      <ol class="small" style="margin:.4rem 0 .4rem 1.1rem">${names.map(s => `<li>${r.done[s.id] ? '✓' : '·'} ${esc(s.label)}${s.key && r.st[s.key] ? ` <a class="mono" href="${esc(c.explorer)}/address/${esc(r.st[s.key]!)}" target="_blank" rel="noopener">${esc(short(r.st[s.key]))}</a>` : ''}</li>`).join('')}</ol>
+      ${r.verified ? (r.verified.length ? `<p class="err small">Verification found problems: ${esc(r.verified.join('; '))}</p>` : `<p class="ok small">✓ Verified on-chain (owner, endpoint, route${g.id === 'v4' ? ' incl. Labs + Horizen' : ''}, deployers, gas costs).</p>`) : ''}
+      ${r.err ? `<p class="err small">${esc(r.err)}</p>` : ''}${r.busy ? `<p class="mut small"><span class="spin"></span> ${esc(r.busy)}</p>` : ''}${r.ok ? `<p class="ok small">${esc(r.ok)}</p>` : ''}
+      ${isAdmin() && left > 0 && !r.busy && !r.loading && !running ? `<button class="pill sm" data-run="${g.id}|${k}">${left === 7 ? 'Start' : 'Continue'} on ${esc(c.name)} (${left} left)</button>` : ''}</div>`;
+  }).join('')}</div>
+  <p class="mut small">Progress is kept in this browser. Addresses so far (copy this if you switch device, then paste it into "Restore" there):</p>
+  <textarea id="json-${g.id}" class="fcard small mono" style="width:100%;min-height:7rem" readonly>${esc(JSON.stringify(Object.fromEntries(g.keys.map(k => [k, g.rows[k].st])), null, 1))}</textarea>
+  <p><button class="pill sm" data-restore="${g.id}">Restore from pasted JSON</button> <span class="mut small">(paste into the box above first)</span></p>`;
+}
 
 function draw() {
-  const allOk = KEYS.every(k => rows[k].verified && rows[k].verified!.length === 0);
-  app.innerHTML = `${navHtml('launchpad')}<main class="page ld"><h1>Deploy the Ohmies bridge factory</h1>
-    <p>The current Robinhood factory cannot be upgraded. This page deploys a <b>new</b> factory (and its escrow and mirror deployers) whose release check understands Ohmies&apos; transfer validator, so a listing can be paid without a false &quot;one-way&quot; stop. You sign every transaction from the admin wallet <span class="mono">${esc(ADMIN)}</span>. MultiSea sends nothing.</p>
-    <p class="mut">Robinhood is the one Ohmies needs. The other chains are the same 7 steps if you want them ready too. Each step is simulated first; if it would fail, your wallet is not asked. You can stop and continue later. <b>This page does not switch the live site.</b> After Robinhood is verified, tell MultiSea it is done and we will point listings at the new factory.</p>
+  const ok4 = okKeys(G4);
+  app.innerHTML = `${navHtml('launchpad')}<main class="page ld"><h1>Deploy the MultiSea bridge factory</h1>
     ${!wallet.address ? `<div class="fcard cta"><button class="bbtn" data-act="connect">Connect wallet</button></div>`
       : !isAdmin() ? `<p class="err">Connected ${esc(short(wallet.address))}. Connect the admin wallet ${esc(ADMIN)} to continue (read-only until then).</p>` : `<p class="ok small">Admin wallet connected.</p>`}
-    <div class="ldchgrid">${KEYS.map(k => {
-      const r = rows[k]; const c = chains[k] || { name: k, native: 'ETH', explorer: '' }; const need = needOf(r); const short_ = r.bal != null && need > r.bal;
-      const left = stepsLeft(r); const names = r.live ? stepsFor(k, r.live, r.st) : [];
-      return `<div class="fcard ldchrow ${left === 0 && r.verified?.length === 0 ? 'on' : ''}">${logo(k)}<b>${esc(c.name)}</b>
-        <div class="mut small">Gas wallet balance ${r.bal != null ? esc(fmt(r.bal)) : '…'} ${esc(c.native)} · needs ≈ ${r.gp ? esc(fmt(need)) : '…'} (gas ${r.gp ? esc(formatGwei(r.gp)) : '…'} gwei, 30% margin)</div>
-        ${short_ ? `<p class="err small">Short by ${esc(fmt(need - r.bal!))} ${esc(c.native)}: send that to ${esc(short(ADMIN))} on ${esc(c.name)} first.</p>` : ''}
-        <ol class="small" style="margin:.4rem 0 .4rem 1.1rem">${names.map(s => `<li>${r.done[s.id] ? '✓' : '·'} ${esc(s.label)}${s.key && r.st[s.key] ? ` <a class="mono" href="${esc(c.explorer)}/address/${esc(r.st[s.key]!)}" target="_blank" rel="noopener">${esc(short(r.st[s.key]))}</a>` : ''}</li>`).join('')}</ol>
-        ${r.verified ? (r.verified.length ? `<p class="err small">Verification found problems: ${esc(r.verified.join('; '))}</p>` : `<p class="ok small">✓ Verified on-chain (owner, endpoint, route, deployers, gas costs).</p>`) : ''}
-        ${r.err ? `<p class="err small">${esc(r.err)}</p>` : ''}${r.busy ? `<p class="mut small"><span class="spin"></span> ${esc(r.busy)}</p>` : ''}${r.ok ? `<p class="ok small">${esc(r.ok)}</p>` : ''}
-        ${isAdmin() && left > 0 && !r.busy && !r.loading ? `<button class="pill sm" data-run="${k}">${left === 7 ? 'Start' : 'Continue'} on ${esc(c.name)} (${left} left)</button>` : ''}</div>`;
-    }).join('')}</div>
-    ${KEYS.some(k => rows[k].verified && rows[k].verified!.length === 0) ? `<div class="fcard"><b>Verified on: ${esc(KEYS.filter(k => rows[k].verified && rows[k].verified!.length === 0).map(k => (chains[k]?.name || k)).join(', '))}.</b>
-      ${rows.robinhood?.verified && rows.robinhood.verified.length === 0 ? `<p>Robinhood factory: <span class="mono">${esc(rows.robinhood.st.factory || '')}</span></p><p class="mut small">Copy that address and message MultiSea that the deploy is done. We will then point the site at it so Ohmies can pay. Existing collections keep their current escrows.</p>` : `<p class="mut small">Ohmies lists on Robinhood — run the 7 steps there next.</p>`}</div>` : ''}
-    <p class="mut small">Progress is kept in this browser. Addresses so far (copy this if you switch device, then paste it into "Restore" there):</p>
-    <textarea id="bv3json" class="fcard small mono" style="width:100%;min-height:8rem" readonly>${esc(JSON.stringify(Object.fromEntries(KEYS.map(k => [k, rows[k].st])), null, 1))}</textarea>
-    <p><button class="pill sm" data-act="restore">Restore from pasted JSON</button> <span class="mut small">(paste into the box above first)</span></p>
+    <h2>Factory V4: new listings with LayerZero Labs + Horizen</h2>
+    <p>LayerZero Labs stopped signing setups where it is the only verifier (Apr 19, 2026), and the current factory&apos;s <span class="mono">wire()</span> can only write one. <b>MultiSeaFactoryV4</b> is the same factory, except every collection it wires requires <b>2 verifiers, LayerZero Labs + Horizen</b>, on both the sending and the receiving side. It refuses a route with fewer than 2. The escrow and mirror deployers are the same contracts as today, deployed again for the new factory. You sign every transaction from <span class="mono">${esc(ADMIN)}</span>. MultiSea sends nothing.</p>
+    <p class="mut">7 transactions per chain: deploy factory → deploy EscrowDeployer → deploy MirrorDeployer → link escrow deployer → link mirror deployer → set the route (Labs + Horizen) → copy today&apos;s listing gas costs. Each step is simulated first; if it would fail, your wallet is not asked. <b>This page does not switch the live site.</b> Once every chain shows verified, copy the addresses below and send them to MultiSea. We record them as <span class="mono">factoryV4</span>, and new listings, prepays and the auto-listing worker move to V4. Until then everything stays on today&apos;s factory.</p>
+    ${grid(G4)}
+    ${ok4.length ? `<div class="fcard"><b>V4 verified on: ${esc(ok4.map(k => chains[k]?.name || k).join(', '))}.</b>${ok4.length === G4.keys.filter(k => k !== 'apechain').length ? ' <span class="ok">All live chains are done. Send the JSON above to MultiSea.</span>' : ''}</div>` : ''}
+    <details style="margin-top:1.5rem"><summary><b>Earlier: the V3 fix (Ohmies release check)</b></summary>
+      <p>The previous Robinhood factory could not be upgraded. This section deploys the V3 fix factory (and its escrow and mirror deployers), whose release check understands Ohmies&apos; transfer validator. It is kept here for reference and resume. It still wires 1 verifier, which is why V4 above exists.</p>
+      ${grid(G3)}
+    </details>
     ${log ? `<pre class="fcard small" style="white-space:pre-wrap">${esc(log)}</pre>` : ''}</main>`;
-  const ta = document.getElementById('bv3json') as HTMLTextAreaElement | null; if (ta && wallet.address) ta.readOnly = false;
+  for (const g of [G4, G3]) { const ta = document.getElementById('json-' + g.id) as HTMLTextAreaElement | null; if (ta && wallet.address) ta.readOnly = false; }
   bindNav();
 }
 
 let running = false;
-async function run(k: string) {
-  if (running) return; running = true; const r = rows[k]; r.err = ''; r.ok = '';
+async function run(g: Gen, k: string) {
+  if (running) return; running = true; const r = g.rows[k]; r.err = ''; r.ok = '';
   try {
     if (!isAdmin()) throw new Error('Connect the admin wallet first.');
     for (let guard = 0; guard < 12; guard++) {
-      r.busy = 'Reading the chain…'; draw(); await refresh(k); r.busy = 'Reading the chain…';
+      r.busy = 'Reading the chain…'; draw(); await refresh(g, k); r.busy = 'Reading the chain…';
       const pub = readClient(k); const live = r.live!;
       const next = [1, 2, 3, 4, 5, 6, 7].find(i => !r.done[i]);
       if (!next) break;
-      const step = stepsFor(k, live, r.st).find(s => s.id === next)!;
+      const step = g.steps(k, live, r.st).find(s => s.id === next)!;
       if (next >= 2 && !r.st.factory) throw new Error('The factory address is missing. Paste your saved JSON into Restore.');
       r.busy = 'Switching to ' + (chains[k]?.name || k) + '…'; draw(); await ensureChain(k);
       const acc = await ensureAccount(); if (acc.toLowerCase() !== ADMIN.toLowerCase()) throw new Error('Your wallet switched to another account. Select the admin account.');
@@ -89,12 +111,12 @@ async function run(k: string) {
       r.busy = `Step ${next}/7: confirm “${step.label}” in your wallet (≈ ${fmt(cost)} ${chains[k].native} gas)…`; draw();
       const w = createWalletClient({ account: acc, chain: vchain(k), transport: custom(wallet.provider || (window as any).ethereum) });
       const hash = await w.sendTransaction({ account: acc, chain: vchain(k), to: step.to, data: step.data, gas: gas * 125n / 100n } as any);
-      log += `${k} step ${next} ${step.label}: ${hash}\n`; r.busy = `Step ${next}/7: waiting for confirmation…`; draw();
+      log += `${g.id} ${k} step ${next} ${step.label}: ${hash}\n`; r.busy = `Step ${next}/7: waiting for confirmation…`; draw();
       const rc = await pub.waitForTransactionReceipt({ hash });
       if (rc.status !== 'success') throw new Error(`Step ${next} reverted on-chain (${hash}).`);
-      if (step.kind === 'deploy') { r.st[step.key!] = rc.contractAddress as Address; log += `${k} ${step.key}: ${rc.contractAddress}\n`; persist(); }
+      if (step.kind === 'deploy') { r.st[step.key!] = rc.contractAddress as Address; log += `${g.id} ${k} ${step.key}: ${rc.contractAddress}\n`; persist(g); }
     }
-    r.busy = ''; await refresh(k);
+    r.busy = ''; await refresh(g, k);
     r.ok = r.verified && r.verified.length === 0 ? `${chains[k].name} is fully deployed and verified.` : '';
   } catch (e: any) { r.err = friendly(e, k) || e?.message || String(e); }
   r.busy = ''; running = false; draw();
@@ -103,13 +125,14 @@ async function run(k: string) {
 app.addEventListener('click', e => {
   const t = e.target as HTMLElement;
   if (t.closest('[data-act="connect"]')) openConnect();
-  const b = t.closest<HTMLElement>('[data-run]'); if (b) run(b.dataset.run!);
-  if (t.closest('[data-act="restore"]')) {
-    try { const o = JSON.parse((document.getElementById('bv3json') as HTMLTextAreaElement).value);
-      for (const k of KEYS) if (o[k]) rows[k].st = { factory: o[k].factory, escrowDeployer: o[k].escrowDeployer, mirrorDeployer: o[k].mirrorDeployer };
-      persist(); KEYS.forEach(refresh); draw(); } catch { alert('That is not valid JSON.'); }
+  const b = t.closest<HTMLElement>('[data-run]'); if (b) { const [gid, k] = b.dataset.run!.split('|'); run(GENS[gid], k); }
+  const rs = t.closest<HTMLElement>('[data-restore]');
+  if (rs) { const g = GENS[rs.dataset.restore!];
+    try { const o = JSON.parse((document.getElementById('json-' + g.id) as HTMLTextAreaElement).value);
+      for (const k of g.keys) if (o[k]) g.rows[k].st = { factory: o[k].factory, escrowDeployer: o[k].escrowDeployer, mirrorDeployer: o[k].mirrorDeployer };
+      persist(g); g.keys.forEach(k => refresh(g, k)); draw(); } catch { alert('That is not valid JSON.'); }
   }
 });
 onWallet(draw);
 draw();
-KEYS.forEach(k => refresh(k));
+for (const g of [G4, G3]) g.keys.forEach(k => refresh(g, k));

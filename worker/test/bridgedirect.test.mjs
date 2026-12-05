@@ -10,14 +10,15 @@ const ZERO = '0x' + '0'.repeat(40); const lc = s => String(s || '').toLowerCase(
 const addr = n => '0x' + n.toString(16).padStart(40, '0');
 const CH = { robinhood: { eid: 30416, f: addr(0xf1), r: addr(0xa1) }, ethereum: { eid: 30101, f: addr(0xf2), r: addr(0xa2) }, base: { eid: 30184, f: addr(0xf3), r: addr(0xa3) } };
 const ETH = 10n ** 18n;
-const bcfg = { network: 'mainnet', setupGas: 1_000_000, chains: Object.fromEntries(Object.entries(CH).map(([k, v], i) => [k, { name: k, chainId: i + 1, eid: v.eid, native: 'ETH', rpc: 'x', factory: v.f, refuel: v.r }])) };
+const DV = { labs: addr(0xd1), horizen: addr(0xd2) };
+const bcfg = { network: 'mainnet', setupGas: 1_000_000, chains: Object.fromEntries(Object.entries(CH).map(([k, v], i) => [k, { name: k, chainId: i + 1, eid: v.eid, native: 'ETH', rpc: 'x', factory: v.f, factoryV4: null, refuel: v.r, endpoint: addr(0xe0 + i), dvns: DV }])) };
 const mkKV = () => { const m = new Map(); return { m, get: async (k, t) => (m.has(k) ? (t === 'json' ? JSON.parse(m.get(k)) : m.get(k)) : null), put: async (k, v) => { m.set(k, String(v)); }, delete: async k => { m.delete(k); }, list: async ({ prefix }) => ({ keys: [...m.keys()].filter(k => k.startsWith(prefix)).map(name => ({ name })) }) }; };
 const listedLog = (chain, { id, nft, owner, escrow, eids, fee = 5n }) => ({ address: CH[chain].f, topics: encodeEventTopics({ abi: FAC, eventName: 'Listed', args: { id, nft, owner } }), data: encodeAbiParameters([{ type: 'address' }, { type: 'uint32[]' }, { type: 'uint256' }], [escrow, eids, fee]), blockNumber: 100n, transactionHash: '0x' + 'ab'.repeat(32) });
 
 // A tiny chain world: balances, NFT contracts, factories, receipts. Nothing leaves the process.
 function world(opts = {}) {
   const pk = generatePrivateKey(); const op = privateKeyToAccount(pk).address;
-  const W = { pk, op, sent: [], bal: { robinhood: 5n * ETH, ethereum: 0n, base: 0n }, gp: 1n, dropOnRefuel: true, receipts: {}, logs: {}, escrowOf: {}, txFrom: {}, nfts: {}, head: { robinhood: 1000, ethereum: 1000, base: 1000 }, n: 0 };
+  const W = { pk, op, sent: [], oneOne: new Set(), prepaid: {}, bal: { robinhood: 5n * ETH, ethereum: 0n, base: 0n }, gp: 1n, dropOnRefuel: true, receipts: {}, logs: {}, escrowOf: {}, txFrom: {}, nfts: {}, head: { robinhood: 1000, ethereum: 1000, base: 1000 }, n: 0 };
   W.nfts[addr(0xdd97)] = { name: 'Claymons', symbol: 'CLAYMON', totalSupply: 5225n, baseURI: 'ipfs://Qm/', ids: new Set([...Array(5225).keys()].map(i => i + 1)), ...(opts.nft || {}) };
   const chainOf = a => Object.keys(CH).find(k => lc(CH[k].f) === lc(a) || lc(CH[k].r) === lc(a));
   const mk = (c, k, key) => ({
@@ -30,7 +31,12 @@ function world(opts = {}) {
         if (fn === 'quote') return 1000n;
         if (fn === 'operators') return lc(args[0]) === lc(W.op);
         if (fn === 'gasWallet') return W.op;
-        if (fn === 'getPrepaid') return { payer: ZERO, eids: [] };
+        if (fn === 'getPrepaid') return W.prepaid[lc(address)] || { payer: ZERO, eids: [] };
+        // effective LayerZero config: 2-of-2 Labs + Horizen unless the OApp is in W.oneOne (then 1/1 Labs)
+        if (fn === 'getSendLibrary') return addr(0x5e1);
+        if (fn === 'getReceiveLibrary') return [addr(0x5e2), false];
+        if (fn === 'getUlnConfig') return W.oneOne.has(lc(args[0])) || W.oneOne.has('*') || (W.oneOne.has('escrows') && !Object.values(CH).some(v => lc(v.r) === lc(args[0]))) ? { confirmations: 10n, requiredDVNCount: 1, optionalDVNCount: 0, optionalDVNThreshold: 0, requiredDVNs: [DV.labs], optionalDVNs: [] }
+          : { confirmations: 10n, requiredDVNCount: 2, optionalDVNCount: 0, optionalDVNThreshold: 0, requiredDVNs: [DV.labs, DV.horizen], optionalDVNs: [] };
         throw new Error('unmocked read ' + fn);
       },
       getBalance: async ({ address }) => (lc(address) === lc(W.op) ? W.bal[k] : 0n), getGasPrice: async () => W.gp, getBlockNumber: async () => BigInt(W.head[k]),
@@ -42,6 +48,7 @@ function world(opts = {}) {
       const ck = chainOf(address); W.sent.push({ chain: ck || k, fn, args, address });
       if (fn !== 'refuel' && W.bal[k] < 1n) throw new Error('insufficient funds for gas');
       const hash = keccak256(toHex('tx' + (++W.n))); let logs = [];
+      if (fn === 'listPrepaid') { const pp = W.prepaid[lc(address)]; pp.used = true; logs = [{ ...listedLog(k, { id: 7n, nft: args[1], owner: pp.payer, escrow: addr(0x7000 + W.n), eids: pp.eids }), address }]; }
       if (fn === 'deployMirror') { const m = addr(0x9000 + W.n), e = addr(0x8000 + W.n); logs = [{ address: address, topics: encodeEventTopics({ abi: FAC, eventName: 'MirrorDeployed', args: { listingId: args[0] } }), data: encodeAbiParameters([{ type: 'address' }, { type: 'address' }], [m, e]) }]; }
       if (fn === 'refuel' && W.dropOnRefuel) { const [dsts, amts] = args; dsts.forEach((d, i) => { const kk = Object.keys(CH).find(x => CH[x].eid === d); W.bal[kk] += amts[i]; }); W.bal[k] -= (value || 0n); }
       W.receipts[hash] = { status: 'success', logs, blockNumber: 200n + BigInt(W.n), gasUsed: 1n }; return hash; } } : null,
@@ -191,7 +198,8 @@ test('direct listing and scan still find a Listed event on a prior factory; new 
   assert.ok(dm.length >= 1);
   assert.ok(dm.every(s => lc(s.address) === lc(CH[s.chain].f)), 'mirrors deploy on the current factory, not a prior one');
   const wires = W.sent.filter(s => s.fn === 'wire');
-  assert.ok(wires.every(s => lc(s.address) === lc(CH[s.chain].f)));
+  // each escrow is wired by the factory that owns it: the native one by the prior factory that listed it, mirrors by the current one
+  assert.ok(wires.every(s => lc(s.address) === lc(s.chain === 'robinhood' ? prior : CH[s.chain].f)));
 
   // an event from some other address is still rejected
   const W2 = world(); const s2 = setup(W2);
@@ -209,4 +217,65 @@ test('direct listing and scan still find a Listed event on a prior factory; new 
   W3.escrowOf[lc(prior) + ':' + lc(nft)] = escrow;
   const out = await ba3.scan(env3);
   assert.equal(out.robinhood.enqueued.length, 1);
+});
+
+test('DVN check: a job whose wiring leaves a 1/1 route is HELD before publishing; resumes after the fix + retry', async () => {
+  const W = world(); const { K, ba, env, published } = setup(W); const { hash } = listing(W);
+  W.oneOne.add('escrows'); // e.g. a V3 factory: wire() writes 1 required DVN (Refuel already 2-of-2)
+  const st = await ba.enqueueDirect(env, { chain: 'robinhood', tx: hash });
+  await runAll(ba, env);
+  let job = await K.get('bjob:' + st.slug, 'json');
+  assert.equal(job.step, 'dvncheck'); assert.equal(job.holdKind, 'dvn'); assert.match(job.hold, /1 required DVN \(needs 2\+\)/);
+  assert.equal(published.length, 0); assert.equal(await K.get('bcol:' + st.slug), null);
+  assert.equal(W.sent.filter(s => s.fn === 'wire').length, 3);
+  assert.equal((await ba.directStatus(env, 'robinhood', job.nft)).state, 'held');
+  // still held on later runs, nothing re-sent
+  const n = W.sent.length; await runAll(ba, env, 2); assert.equal(W.sent.length, n);
+  W.oneOne.clear(); // config fixed
+  await ba.retry(env, st.slug); await runAll(ba, env);
+  job = await K.get('bjob:' + st.slug, 'json');
+  assert.equal(job.step, 'done'); assert.ok(job.dvnCheckedAt); assert.equal(published.length, 1);
+});
+
+test('DVN check: required DVNs without Horizen are refused', async () => {
+  const { ulnProblem } = await import('../src/dvncheck.js');
+  assert.equal(ulnProblem({ requiredDVNCount: 2, requiredDVNs: [DV.labs, DV.horizen] }, DV), '');
+  assert.match(ulnProblem({ requiredDVNCount: 1, requiredDVNs: [DV.labs] }, DV), /needs 2\+/);
+  assert.match(ulnProblem({ requiredDVNCount: 2, requiredDVNs: [DV.labs, addr(0x99)] }, DV), /Horizen/);
+  assert.match(ulnProblem({ requiredDVNCount: 0, requiredDVNs: [] }, DV), /needs 2\+/);
+});
+
+test('Refuel: a 1/1 Refuel route is never used; the job is held with the reason', async () => {
+  const W = world(); const { K, ba, env } = setup(W); const { hash } = listing(W);
+  W.oneOne.add(lc(CH.ethereum.r)); // the ethereum Refuel still 1/1
+  const st = await ba.enqueueDirect(env, { chain: 'robinhood', tx: hash });
+  await runAll(ba, env);
+  const job = await K.get('bjob:' + st.slug, 'json');
+  assert.equal(job.step, 'refuel'); assert.equal(job.holdKind, 'dvn'); assert.match(job.hold, /Refuel route not 2-of-2/);
+  assert.equal(W.sent.filter(s => s.fn === 'refuel').length, 0);
+});
+
+test('factoryV4: stays on V3 until recorded; once recorded, prepay + mirrors + wiring use V4 (a V3 prepay still lists on V3)', async () => {
+  const V4 = { robinhood: addr(0xf41), ethereum: addr(0xf42), base: addr(0xf43) };
+  const cfg4 = { ...bcfg, chains: Object.fromEntries(Object.entries(bcfg.chains).map(([k, v]) => [k, { ...v, factoryV4: V4[k] }])) };
+  const drop = (slug, nft) => ({ slug, name: 'Drop ' + slug, symbol: 'D', maxSupply: 10, baseURI: 'ipfs://d/', bridgePrepay: { chain: 'robinhood' } });
+  const eids = [CH.robinhood.eid, CH.ethereum.eid, CH.base.eid];
+  for (const [label, conf, prepayOn, nativeExpect, remoteExpect] of [
+    ['v3 (factoryV4 null)', bcfg, CH.robinhood.f, CH.robinhood.f, k => CH[k].f],
+    ['v4 recorded', cfg4, V4.robinhood, V4.robinhood, k => V4[k]],
+    ['v4 recorded, prepaid on v3', cfg4, CH.robinhood.f, CH.robinhood.f, k => V4[k]],
+  ]) {
+    const W = world(); const K = mkKV(); const ba = makeBridgeAuto({ fetchImpl: async () => ({ json: async () => conf }), clients: W.mk });
+    const env = { COLLECTIONS: K, BRIDGE_OPERATOR_PK: W.pk }; W.bal.ethereum = W.bal.base = 5n * ETH;
+    const nft = addr(0xabc1); W.prepaid[lc(prepayOn)] = { payer: addr(0x76ad), eids, paid: 1n, used: false };
+    await ba.enqueue(env, drop('d' + label.length, nft), 'robinhood', nft);
+    await runAll(ba, env);
+    const job = await K.get('bjob:d' + label.length, 'json');
+    assert.equal(job.step, 'done', label + ': ' + (job.hold || job.err));
+    const lp = W.sent.filter(s => s.fn === 'listPrepaid'); assert.equal(lp.length, 1); assert.equal(lc(lp[0].address), lc(nativeExpect), label + ' list');
+    for (const s of W.sent.filter(s => s.fn === 'deployMirror')) assert.equal(lc(s.address), lc(remoteExpect(s.chain === 'robinhood' ? 'robinhood' : s.chain)), label + ' mirror ' + s.chain);
+    const wires = W.sent.filter(s => s.fn === 'wire'); assert.equal(wires.length, 3);
+    for (const s of wires) assert.equal(lc(s.address), lc(s.chain === 'robinhood' ? nativeExpect : remoteExpect(s.chain)), label + ' wire ' + s.chain);
+    assert.equal(lc(job.fac.robinhood), lc(nativeExpect));
+  }
 });

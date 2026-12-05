@@ -66,13 +66,15 @@ export async function readEscrow(pub: Pub, cfg: Cfg, chain: string, escrow: Addr
 }
 
 export type RouteState = { remote: string; eid: number; sendOk: boolean; recvOk: boolean; skip?: string; send: Uln; recv: Uln };
-export type Step = { id: 1 | 2 | 3 | 4 | 5; label: string; detail: string; to: Address; data: Hex; needed: boolean; ready: boolean };
+export type Step = { id: 1 | 2 | 3 | 4 | 5 | string; label: string; detail: string; to: Address; data: Hex; needed: boolean; ready: boolean; gate?: 'config' | 'peer' };
+// Extra steps (GB-34 rescue / ApeChain gate) that run on this escrow after steps 1–2 and before the conversion (3–4) and give-back (5).
+export type Extra = { pending: boolean; blocked?: string; steps: Step[]; label: string };
 export type Plan = { blocked?: string; routes: RouteState[]; steps: Step[]; pending: boolean; priorOwner?: Address; nextStep?: Step; txLeft: number; waiting?: string; readyNow: number };
 
 // remoteBlocked: remote chain key -> reason (e.g. ApeChain halted). pairMismatch: remote key -> reason (confirmations differ between the two ends).
 // remoteSendDone: remote chain key -> true once the SAME collection's escrow on that chain already sends to this chain with the new setup.
 // The receive step (4) waits for that, so a message is never sent to one DVN while the receiver already requires two.
-export function plan(cfg: Cfg, live: EscrowLive, opts: { remoteBlocked?: Record<string, string>; pairMismatch?: Record<string, string>; chainBlocked?: string; priorOwnerHint?: Address; remoteSendDone?: Record<string, boolean> } = {}): Plan {
+export function plan(cfg: Cfg, live: EscrowLive, opts: { remoteBlocked?: Record<string, string>; pairMismatch?: Record<string, string>; chainBlocked?: string; priorOwnerHint?: Address; remoteSendDone?: Record<string, boolean>; extra?: Extra; convertBlocked?: string } = {}): Plan {
   const c = cfg.chains[live.chain]; const admin = getAddress(cfg.admin);
   const knownFactory = c.factories.map(low).includes(low(live.owner));
   const priorOwner = knownFactory ? live.owner : (live.owner === admin ? opts.priorOwnerHint : undefined);
@@ -89,30 +91,35 @@ export function plan(cfg: Cfg, live: EscrowLive, opts: { remoteBlocked?: Record<
   const active = routes.filter(r => !r.skip);
   const sendTodo = active.filter(r => !r.sendOk); const recvTodo = active.filter(r => !r.recvOk);
   const pending = sendTodo.length + recvTodo.length > 0;
-  let blocked = opts.chainBlocked;
+  const ex = opts.extra; const exPending = !!ex?.pending;
+  let blocked = opts.chainBlocked || (exPending ? ex?.blocked : undefined);
   if (!blocked && !knownFactory && live.owner !== admin) blocked = `unexpected owner ${live.owner}: not one of the known MultiSea factories, so this page will not touch it`;
-  if (!blocked && live.owner === admin && !priorOwner && pending) blocked = 'your wallet already owns this escrow but the previous owner (factory) is unknown here; return it by hand first';
+  if (!blocked && live.owner === admin && !priorOwner && (pending || exPending)) blocked = 'your wallet already owns this escrow but the previous owner (factory) is unknown here; return it by hand first';
   const factory = priorOwner;
   const notYet = recvTodo.filter(r => !opts.remoteSendDone?.[r.remote]).map(r => r.remote);
-  const waiting = notYet.length && recvTodo.length ? `waiting for the send step on ${notYet.join(', ')} first (send before receive)` : undefined;
+  const waiting = exPending ? `${ex!.label} first` : opts.convertBlocked ? opts.convertBlocked : notYet.length && recvTodo.length ? `waiting for the send step on ${notYet.join(', ')} first (send before receive)` : undefined;
+  const work = pending || exPending; const convOk = !exPending && !opts.convertBlocked;
+  // Converted earlier (owner = factory, delegate = your wallet): endpoint.setConfig only needs the delegate, so no ownership round-trip.
+  const viaDelegate = !exPending && low(live.delegate) === low(admin) && live.owner !== admin;
   const param = (r: RouteState, side: 'send' | 'recv') => ({ eid: r.eid, configType: 2, config: encodeUln(targetUln((side === 'send' ? r.send : r.recv).confirmations, c)) });
   const mk = (id: Step['id'], label: string, detail: string, to: Address, data: Hex, needed: boolean, ready: boolean): Step => ({ id, label, detail, to, data, needed, ready });
   const steps: Step[] = [
     mk(1, 'Take ownership of the escrow', 'Factory.transferEscrowOwnership(escrow → your wallet). Only you (factory owner) can do this.', (factory || live.owner) as Address,
-      encodeFunctionData({ abi: ABI, functionName: 'transferEscrowOwnership', args: [live.escrow, admin] }), pending && live.owner !== admin, true),
+      encodeFunctionData({ abi: ABI, functionName: 'transferEscrowOwnership', args: [live.escrow, admin] }), work && live.owner !== admin && !viaDelegate, true),
     mk(2, 'Make your wallet the LayerZero delegate', 'Escrow.setDelegate(your wallet). Lets you call endpoint.setConfig for this escrow.', live.escrow,
-      encodeFunctionData({ abi: ABI, functionName: 'setDelegate', args: [admin] }), pending && low(live.delegate) !== low(admin), live.owner === admin),
+      encodeFunctionData({ abi: ABI, functionName: 'setDelegate', args: [admin] }), work && low(live.delegate) !== low(admin), live.owner === admin),
+    ...(ex ? ex.steps : []),
     mk(3, `Send config → ${sendTodo.length} route${sendTodo.length === 1 ? '' : 's'}`, `Endpoint.setConfig(escrow, SendUln302, ${sendTodo.map(r => r.remote).join(', ') || 'nothing left'}): required DVNs LayerZero Labs + Horizen, confirmations unchanged.`, c.endpoint,
-      encodeFunctionData({ abi: ABI, functionName: 'setConfig', args: [live.escrow, c.sendLib, sendTodo.map(r => param(r, 'send'))] }), sendTodo.length > 0, live.owner === admin && low(live.delegate) === low(admin)),
+      encodeFunctionData({ abi: ABI, functionName: 'setConfig', args: [live.escrow, c.sendLib, sendTodo.map(r => param(r, 'send'))] }), sendTodo.length > 0, convOk && (live.owner === admin || viaDelegate) && low(live.delegate) === low(admin)),
     mk(4, `Receive config ← ${recvTodo.length} route${recvTodo.length === 1 ? '' : 's'}`, `Endpoint.setConfig(escrow, ReceiveUln302, ${recvTodo.map(r => r.remote).join(', ') || 'nothing left'}): same two required DVNs, same confirmations as the sending side. Only after the other chains' send step.`, c.endpoint,
-      encodeFunctionData({ abi: ABI, functionName: 'setConfig', args: [live.escrow, c.receiveLib, recvTodo.map(r => param(r, 'recv'))] }), recvTodo.length > 0, live.owner === admin && low(live.delegate) === low(admin) && !waiting),
+      encodeFunctionData({ abi: ABI, functionName: 'setConfig', args: [live.escrow, c.receiveLib, recvTodo.map(r => param(r, 'recv'))] }), recvTodo.length > 0, convOk && (live.owner === admin || viaDelegate) && low(live.delegate) === low(admin) && !waiting),
     mk(5, 'Give the escrow back to the factory', 'Escrow.transferOwnership(factory). The delegate stays on your wallet, so a later factory.wire() on this escrow reverts instead of overwriting the setup.', live.escrow,
-      encodeFunctionData({ abi: ABI, functionName: 'transferOwnership', args: [(factory || admin) as Address] }), pending || live.owner === admin, live.owner === admin && !pending && !!factory),
+      encodeFunctionData({ abi: ABI, functionName: 'transferOwnership', args: [(factory || admin) as Address] }), (work && !viaDelegate) || live.owner === admin, live.owner === admin && !pending && !exPending && !!factory),
   ];
   // Step 5 is part of the job whenever anything is pending or your wallet still owns the escrow; it is offered only once nothing else is pending.
   const needed = steps.filter(s => s.needed);
   const nextStep = blocked ? undefined : steps.find(s => s.needed && s.ready);
-  return { blocked, routes, steps, pending, priorOwner, nextStep, txLeft: blocked ? 0 : needed.length, waiting: blocked ? undefined : (nextStep ? undefined : waiting), readyNow: blocked ? 0 : steps.filter(x => x.needed && x.ready).length };
+  return { blocked, routes, steps, pending: work, priorOwner, nextStep, txLeft: blocked ? 0 : needed.length, waiting: blocked ? undefined : (nextStep ? undefined : waiting), readyNow: blocked ? 0 : steps.filter(x => x.needed && x.ready).length };
 }
 
 // Confirmations written on the sending side must equal those on the receiving side of the same route (same collection).
