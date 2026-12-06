@@ -1,12 +1,11 @@
-// Patch the perps-alchemy index.html we serve (never the upstream repo) and gzip it for KV.
-// Usage: node scripts/build-perps-app.mjs <input.html> <output.html.gz>
+// Patch the perps-alchemy index.html we serve (never the upstream repo) and write it as plain HTML for KV (Cloudflare compresses it on the way out).
+// Usage: node scripts/build-perps-app.mjs <input.html> <output.html>
 // Patch: the multi-timeframe chart-data page fetched 25 coins × 4 timeframes sequentially
 // with an 80ms pause between each call (~31s). It now runs 8 requests at a time and drops the pause (~3s).
 import fs from 'node:fs';
-import zlib from 'node:zlib';
 
 const src = process.argv[2], dest = process.argv[3];
-if (!src || !dest) { console.error('usage: node scripts/build-perps-app.mjs <input.html> <output.html.gz>'); process.exit(2); }
+if (!src || !dest) { console.error('usage: node scripts/build-perps-app.mjs <input.html> <output.html>'); process.exit(2); }
 let html = fs.readFileSync(src, 'utf8');
 
 const OLD = `async function _pfdMTFFetchAll() {
@@ -94,6 +93,5 @@ if (html.includes('setTimeout(res, 80)') && html.includes('_pfdMTFFetchAll')) {
 }
 if (html.includes(OLD) || !html.includes('var k = 0, conc = 8;')) { console.error('patch did not apply'); process.exit(1); }
 
-const gz = zlib.gzipSync(Buffer.from(html, 'utf8'), { level: 9 });
-fs.writeFileSync(dest, gz);
-console.log('wrote', dest, 'gzip', gz.length, 'bytes; uncompressed', Buffer.byteLength(html), 'bytes');
+fs.writeFileSync(dest, html);
+console.log('wrote', dest, Buffer.byteLength(html), 'bytes');
