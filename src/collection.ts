@@ -424,7 +424,7 @@ function header() {
   const fl = listsReady ? summary?.floor : undefined;
   const listedPct = !listsReady ? '…' : summary?.listedCount != null && COL.supply ? ((100 * summary.listedCount) / COL.supply).toFixed(1) + '%' : '-';
   const flTip = listsReady && fl && !/^W?ETH$/.test(fl.currency) ? ` title="${esc(`${fmt(fl.price)} ${fl.currency} ≈ ${fmt(fl.priceEth)} ETH`)}"` : '';
-  const flVal = !listsReady ? '…' : fl ? `${logo(fl.chain)}<span class="flpx">${fmt(fl.price)} ${esc(fl.currency)}</span>${/^W?ETH$/.test(fl.currency) ? '' : `<small class="fleth">≈ ${fmt(fl.priceEth)} ETH</small>`}` : '-';
+  const flVal = !listsReady ? '…' : fl ? `${logo(fl.chain)}<div class="flpx">${fmt(fl.price)} ${esc(fl.currency)}${/^W?ETH$/.test(fl.currency) ? '' : ` ≈ ${fmt(fl.priceEth)} ETH`}</div>` : '-';
   const avatarSrc = media(ovr.logo) || COL.logo || (items[0] ? thumbUrl(items[0].id) : '');
   return `
   <div class="banner ${ovr.banner || COL.banner ? 'has-img' : ''}" style="${ovr.banner || COL.banner ? `background-image:url(${media(ovr.banner) || COL.banner})` : ''}">
