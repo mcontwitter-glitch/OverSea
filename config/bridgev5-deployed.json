@@ -1,0 +1,42 @@
+{
+ "note": "Verified MultiSeaFactoryV5 + EscrowDeployerV3 + MirrorDeployer + MultiSeaSolanaGateway, recorded after on-chain verification of all 10 V5 steps per chain and Solana set_gateway + LayerZero nonce links. ApeChain stays null until it restarts and V5 is deployed there. New listings use factoryV5 once recorded; solanaMirrors.enabled is true for ETH/Base/BNB/Robinhood.",
+ "recordedAt": "2026-12-06T02:26:00-05:00",
+ "admin": "0xb19F00e095B1387061d73751C772bbA848D196b1",
+ "operator": "0x9af3dD330923a0d5d8567a85456C773cD6C98faa",
+ "solana": {
+  "programId": "ELFn27BHnJV5MxtpwsZSebgfjRqFwfHEf2Ar3gzGD2LH",
+  "store": "3QrDPzgECtVhH3Lh8BPhgUXceLoZUakbVLkAeJ8nEMUY"
+ },
+ "chains": {
+  "ethereum": {
+   "factory": "0x03b31b769A42cE33972D3246B1F15b5A27bd04db",
+   "escrowDeployer": "0xE2c9fEd568138324B980714C7657125b2aE4b921",
+   "mirrorDeployer": "0xc058bc8A65839d4B8ac9536cC58949D23c6Cc681",
+   "gateway": "0x5735d222102C35cEF5013c8351Ba7a297b64231F"
+  },
+  "base": {
+   "factory": "0xf7d2CD0386489f1AC3A8247Ed995931c88e83EC2",
+   "escrowDeployer": "0x8f91bFe943eCaDDE51256361c519bC1c9f9D4DAA",
+   "mirrorDeployer": "0xdeE421722DbFA670A57AdAbc255dca36463B17a9",
+   "gateway": "0x836b237ff836bA62436e3D08049782c60b3155DD"
+  },
+  "bnb": {
+   "factory": "0xAD7482D5BA37E5A812e7fDdaA0Db96e4Fe8f48Cb",
+   "escrowDeployer": "0xDcc569bdcB27d83BFf0A47c53cFB66C340f82895",
+   "mirrorDeployer": "0xc7157A51731e1C3EC2f1a050B48135981C2201A6",
+   "gateway": "0x64A64dB524EB07A53E2460109c773449cBD15655"
+  },
+  "robinhood": {
+   "factory": "0xf7d2CD0386489f1AC3A8247Ed995931c88e83EC2",
+   "escrowDeployer": "0x8f91bFe943eCaDDE51256361c519bC1c9f9D4DAA",
+   "mirrorDeployer": "0xdeE421722DbFA670A57AdAbc255dca36463B17a9",
+   "gateway": "0x47C01aFF38B0eBeB45121155E0389F3F7d93B8b7"
+  },
+  "apechain": {
+   "factory": null,
+   "escrowDeployer": null,
+   "mirrorDeployer": null,
+   "gateway": null
+  }
+ }
+}
