@@ -8,7 +8,11 @@
 //  2) Plays-only: the MultiSea Perps tab shows only Bigfoot's crypto plays card. Nav, drawer,
 //     floating mascot, stock lineup, and other app sections are hidden. Boot fetches that only
 //     feed those hidden sections are skipped.
+//  3) Theme B: MultiSea blue-cyan gradient accents (scripts/perps-themes/theme-B.css), injected
+//     after the plays-only CSS.
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const src = process.argv[2], dest = process.argv[3];
 if (!src || !dest) { console.error('usage: node scripts/build-perps-app.mjs <input.html> <output.html>'); process.exit(2); }
@@ -243,15 +247,24 @@ const BOOT = `
 </script>
 `;
 
+const themeFile = path.join(path.dirname(fileURLToPath(import.meta.url)), 'perps-themes', 'theme-B.css');
+const themeCss = fs.readFileSync(themeFile, 'utf8');
+if (!themeCss.includes('#1f6fd8') || !themeCss.includes('#45bdfa')) {
+  console.error('theme-B.css is missing expected MultiSea gradient colors');
+  process.exit(1);
+}
+const THEME = '\n<style id="ms-theme-B">\n' + themeCss + '\n</style>\n';
+
 const bodyClose = html.lastIndexOf('</body>');
 if (bodyClose < 0) { console.error('no </body>'); process.exit(1); }
-html = html.slice(0, bodyClose) + BOOT + '\n' + html.slice(bodyClose);
+html = html.slice(0, bodyClose) + BOOT + THEME + html.slice(bodyClose);
 
 const checks = [
   ['flag', html.includes('window.__MS_PLAYS_ONLY=1')],
   ['root', html.includes('ms-plays-root')],
   ['mtf-parallel', html.includes('var k = 0, conc = 8;')],
   ['guards', html.includes('if (window.__MS_PLAYS_ONLY) return')],
+  ['theme-B', html.includes('id="ms-theme-B"') && html.includes('linear-gradient(135deg, #1f6fd8')],
 ];
 const failed = checks.filter(([, ok]) => !ok).map(([n]) => n);
 if (failed.length) { console.error('plays-only or MTF patch missing: ' + failed.join(', ')); process.exit(1); }

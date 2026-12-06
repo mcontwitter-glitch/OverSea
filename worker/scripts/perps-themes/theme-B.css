@@ -1,0 +1,120 @@
+/* MultiSea Perps theme B — blue-cyan gradient accents like the wallet button.
+   Inject after plays-only CSS. Does not change layout or LONG/SHORT colors. */
+
+:root {
+  --accent-warn: #45bdfa;
+  --ms-grad: linear-gradient(135deg, #1f6fd8 0%, #2684ce 45%, #45bdfa 100%);
+  --pfd-gold: #45bdfa;
+  --pfd-gold-dim: rgba(69, 189, 250, 0.75);
+  --pfd-gold-line: #45bdfa55;
+  --pfd-gold-line-hover: #45bdfa;
+  --pfd-cyan: #45bdfa;
+  --pfd-cyan-line: #45bdfa66;
+  --pfd-bg-deep: #000000;
+  --pfd-bg-elev: #0a1018;
+  --pfd-bg-glass: #0a1018;
+  --pfd-text: #e5e5e5;
+  --pfd-text-dim: #9a9aa3;
+  --pfd-text-mute: #8a8a93;
+  --pfd-radius-sm: 8px;
+  --pfd-radius-md: 12px;
+  --pfd-radius-lg: 16px;
+  --pfd-green: #10B981;
+  --pfd-red: #ef4444;
+}
+
+html, body, #ms-plays-root, #ms-plays-root .pfd-panel, #bigfoot-5-picks {
+  background: #000 !important;
+  font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  color: #e5e5e5;
+}
+
+.pfd-grid-bg::before {
+  background-image:
+    linear-gradient(rgba(69, 189, 250, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(69, 189, 250, 0.035) 1px, transparent 1px) !important;
+}
+
+.pfd-card,
+#ms-plays-root .pfd-card {
+  background: #0a1018 !important;
+  border: 1px solid #45bdfa55 !important;
+  border-radius: 16px !important;
+  box-shadow:
+    0 0 0 1px #45bdfa22,
+    0 8px 28px rgba(31, 111, 216, 0.22),
+    0 0 36px rgba(69, 189, 250, 0.12) !important;
+}
+
+.pfd-card--elevated,
+.pfd-card--glass {
+  background: #0a1018 !important;
+  box-shadow:
+    0 0 0 1px #45bdfa33,
+    0 8px 28px rgba(31, 111, 216, 0.22),
+    0 0 36px rgba(69, 189, 250, 0.12) !important;
+}
+
+.pfd-picks-title {
+  background: linear-gradient(135deg, #1f6fd8 0%, #2684ce 45%, #45bdfa 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: #45bdfa !important;
+  font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif !important;
+  letter-spacing: -0.02em;
+  filter: drop-shadow(0 0 10px rgba(69, 189, 250, 0.35));
+}
+
+.pfd-picks-updated {
+  color: #45bdfa !important;
+  text-transform: uppercase;
+}
+
+.pfd-pick-card {
+  background: #0d1520 !important;
+  border: 1px solid #45bdfa33 !important;
+  border-radius: 12px !important;
+  box-shadow: 0 0 16px rgba(38, 132, 206, 0.08) !important;
+}
+
+.pfd-est-grid {
+  background: #071018 !important;
+  border: 1px solid #45bdfa33 !important;
+  border-radius: 10px !important;
+}
+
+.pfd-chip--cyan,
+.pfd-chip--gold {
+  color: #ffffff !important;
+  background: linear-gradient(135deg, #1f6fd8 0%, #2684ce 45%, #45bdfa 100%) !important;
+  border-color: #45bdfa88 !important;
+  box-shadow: 0 0 10px rgba(69, 189, 250, 0.35);
+}
+
+.pfd-chip--mute {
+  color: #dfe8ef !important;
+  background: rgba(69, 189, 250, 0.08) !important;
+  border-color: #45bdfa44 !important;
+}
+
+.pfd-chip--green {
+  color: #10B981 !important;
+  background: rgba(16, 185, 129, 0.10) !important;
+  border-color: rgba(16, 185, 129, 0.28) !important;
+}
+
+.pfd-chip--red {
+  color: #ef4444 !important;
+  background: rgba(239, 68, 68, 0.10) !important;
+  border-color: rgba(239, 68, 68, 0.28) !important;
+}
+
+.pfd-label { color: #8a8a93 !important; }
+
+.pfd-btn,
+.pfd-btn--primary {
+  border-color: #45bdfa88 !important;
+  background: linear-gradient(135deg, #1f6fd8 0%, #2684ce 45%, #45bdfa 100%) !important;
+  color: #ffffff !important;
+}
