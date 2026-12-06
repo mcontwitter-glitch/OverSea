@@ -5,6 +5,7 @@ import { checkApi, onWallet, wallet, apiReady, API, startBuy, readClient } from 
 import { mergeListingRows, cheapestByKey, holderOnChain, listSupport, sellBtnState, sellBtnHtml, buyable, type ListingRow } from './sellui';
 import { navHtml, bindNav, esc, soon, media , usdRates, type UsdRates, mcapFromFloor, mcapStatHtml, bestFloor, priceInUsd, volumeText, usdTitle } from './shell';
 import { nftNameHtml } from './nftname';
+import { agentBadgeHtml, type AgentInfo } from './agentbadge';
 import { openEdit, linksHtml } from './edit';
 import { openFounder, isFounder, founderBtn } from './founder';
 import { logo } from './gx';
@@ -216,24 +217,33 @@ function doBuy(key: string) {
 }
 // NFT card (same layout as Island's item modal): image, owner on this chain, price / Buy, OpenSea links, traits.
 const nftTraits = new Map<string, { type: string; value: string }[]>();
+// ERC-8004: a bridged copy shows the original token's agent (Worker GET /agent8004/<slug>/<id>); only asked for collections that have a mirror.
+const nftAgents = new Map<string, AgentInfo>();
 function openNft(ch: string, id: number) {
   const k = ch + ':' + id; const l = lmap().get(k);
   const it = items.find(x => x.chain === ch && x.id === id) || (l ? itemOf(l) : { id, chain: ch, name: '#' + id, image: '' });
   const ownHtml = () => { const loc = owners[id]; const here = loc ? [loc, ...(loc.also || [])] : [];
     const own = here.find(x => x.chain === ch) || null; const elsewhere = here.filter(x => x.chain !== ch);
     return `<div class="mrow"><span>Owned by <b>${own ? addrLink(own.owner) : chainStatsAt ? '-' : '…'}</b></span><span><img class="cl" src="/logos/${ch}.svg" alt=""> ${esc(chains[ch]?.name || ch)}</span></div>${elsewhere.length ? `<div class="mut small">Also held on: ${elsewhere.map(a => esc(chains[a.chain]?.name || a.chain) + ' ' + addrLink(a.owner)).join(', ')}</div>` : ''}`; };
+  const hasMirror = (col.deployments || []).some((d: any) => d.mirror); const isMirror = !!depOf(ch)?.mirror;
+  const agentHtml = () => agentBadgeHtml(nftAgents.get(id + '') || null, isMirror, k => chains[k]?.name || k);
   const osLinks = col.deployments.filter((d: any) => chains[d.chain]?.openseaSlug).map((d: any) => `<a class="osl ${d.chain === ch ? 'cur' : ''}" href="https://opensea.io/item/${chains[d.chain].openseaSlug}/${d.address.toLowerCase()}/${id}" target="_blank" rel="noopener"><img class="cl" src="/logos/${d.chain}.svg" alt=""> ${esc(chains[d.chain]?.name)}</a>`).join('');
   const traitsHtml = (tr?: { type: string; value: string }[]) => !tr ? '<div class="mut small">Loading traits…</div>' : tr.length ? tr.map(x => `<div class="trait"><span>${esc(x.type)}</span><b>${esc(x.value)}</b></div>`).join('') : '<div class="mut small">No traits</div>';
   const m = document.createElement('div'); m.className = 'modal';
   m.innerHTML = `<div class="mbox"><button class="x mx">✕</button><div class="mimg">${nftImg(it.image, it.imageAlt, 768, 768, it)}</div><div class="minfo">
     <div class="mcol">${esc(col.name)}</div><h2>${nftNameHtml(it.name, id)}</h2>${shareBtns(col.slug || slug, col.name)}
     <div data-own>${ownHtml()}</div>
+    <div data-agent>${agentHtml()}</div>
     <div class="pricebox"><div class="mut">Current price</div><div class="big">${l ? `<img class="cl" src="/logos/${l.chain}.svg" alt=""> ${fmt(l.price)} ${esc(l.currency)}${usdHint(l)}` : '-'}</div>${itemActs(ch, id, l, 'big')}<div class="osls">${osLinks}</div></div>
     <div class="gh">Traits</div><div class="tgrid" data-traits>${traitsHtml(nftTraits.get(k))}</div>
   </div></div>`;
   m.addEventListener('click', e => { const el = e.target as HTMLElement; if (el.closest('a.ulink')) return; const sb = el.closest('[data-sell],[data-cancel]') as HTMLElement; if (sb) { m.remove(); sb.dataset.sell ? doSell(sb.dataset.sell) : doCancel(sb.dataset.cancel!); return; } const bb = el.closest('[data-buy]') as HTMLElement; if (bb) { m.remove(); doBuy(bb.dataset.buy!); return; } if (el === m || el.classList.contains('mx')) m.remove(); });
   document.body.appendChild(m);
   if (!chainStatsAt) { const t0 = Date.now(); const iv = setInterval(() => { if (!m.isConnected || Date.now() - t0 > 60_000) return clearInterval(iv); if (chainStatsAt) { clearInterval(iv); const o = m.querySelector('[data-own]'); if (o) o.innerHTML = ownHtml(); } }, 500); }
+  if (hasMirror) {
+    const paint = () => { const g = m.querySelector('[data-agent]'); if (g) g.innerHTML = agentHtml(); };
+    if (nftAgents.has(id + '')) paint(); else fetch(`${API}/agent8004/${col.slug || slug}/${id}`).then(r => (r.ok ? r.json() : null)).then(j => { if (j) { nftAgents.set(id + '', j); paint(); } }).catch(() => {});
+  }
   if (!nftTraits.has(k)) fetch(`${API}/os/${col.slug || slug}/nft?chain=${encodeURIComponent(ch)}&id=${id}`).then(r => (r.ok ? r.json() : null)).then(j => {
     const tr = Array.isArray(j?.traits) ? j.traits : []; nftTraits.set(k, tr); const g = m.querySelector('[data-traits]'); if (g) g.innerHTML = traitsHtml(tr);
   }).catch(() => { const g = m.querySelector('[data-traits]'); if (g) g.innerHTML = '<div class="mut small">Traits unavailable</div>'; });

@@ -812,3 +812,5 @@ body.embedbody #app{min-height:100vh}
 .embedprice{font-size:16px;margin:10px 0 14px}
 .embedcard .bbtn{width:100%;margin-top:12px}
 .embedcard input[type=number]{width:72px;margin-left:8px}
+.agent8004{margin:10px 0;padding:8px 10px;border:1px solid #2a2a2a;border-radius:10px;font-size:13px;line-height:1.5}
+.agent8004 a{color:#5cb3ff;text-decoration:underline}
