@@ -37,6 +37,7 @@ import { handleOnchainUri } from './onchainuri.js';
 import { edgeTtl, edgeCacheKey, floodBlock } from './flood.js';
 import { rpcRace } from './rpcrace.js';
 import { makeOwners } from './owners.js';
+import { makeAgent8004 } from './agent8004.js';
 import { rpcCacheTtl, rpcCacheKey } from './rpccache.js';
 import LP from '../../config/launchpad.json';
 import LPT0 from '../../config/launchpad.testnet.json'; // STAGING only (env.LP_NETWORK = 'testnet'); the live Worker never sets it
@@ -497,6 +498,8 @@ let _inft; const islandNfts = () => (_inft ??= makeIslandNfts({ CFG, chains, lc,
 let _owners; const owners = () => (_owners ??= makeOwners({ chains, STATIC, getCollection, lc, getDyn: listedCol, listDyn: listedCols }));
 let _solmeta; const solMeta = () => (_solmeta ??= makeSolMeta({ CFG }));
 let _solmm; const solMirrorMeta = () => (_solmm ??= makeSolMirrorMeta({ chains }));
+// ERC-8004 reference for bridged copies: GET /agent8004/<slug>/<id> and /mirror-meta/<slug>/<id> (worker/src/agent8004.js).
+let _a8004; const agent8004 = () => (_a8004 ??= makeAgent8004({ chains, lc, getCollection, cached }));
 let _ipfsimg; const ipfsImg = () => (_ipfsimg ??= makeIpfsImg());
 let _growth; const growth = () => (_growth ??= makeGrowth({ CFG, chains, lc, bad, ADDR, HASH, getCollection, feeWallet, admins, requireSession, canEdit, relayFetch, saveCollectionPatch }));
 
@@ -959,6 +962,7 @@ export default {
     // Public marketplace metadata/images (solmeta.js): any origin, no per-minute IP budget (edge-cached, immutable; ME's CDN fetches in bursts). Still counted in FLOOD.
     if (url.pathname.startsWith('/sol/meta/') || url.pathname.startsWith('/sol/img/')) { const r = await solMeta()(req, env, url, ctx); if (r) return r; }
     if (url.pathname.startsWith('/sol/mirror/')) { const r = await solMirrorMeta()(req, env, url); if (r) return r; }
+    if (url.pathname.startsWith('/agent8004/') || url.pathname.startsWith('/mirror-meta/')) { const r = await agent8004().handle(req, env, url, ctx); if (r) return r; }
     if (url.pathname.startsWith('/img/ipfs/')) return ipfsImg().handle(req, url, ctx);
     if (url.pathname.startsWith('/img/nft/')) return listingImages().handle(req, env, url, ctx);
     if (url.pathname.startsWith('/onchain-uri/')) { const r = await handleOnchainUri(req, env, url, { chains: { ...chains, ...(LP.mainnet?.chains || {}) }, kv: env.COLLECTIONS }); if (r) return r; }
