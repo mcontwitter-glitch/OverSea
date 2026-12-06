@@ -68,6 +68,7 @@ const listingsLiveP: Promise<[Response | null, Response | null]> = API
 let ovr: any = DYN ? dynRec : {}; let editable = false; let founder = false;
 let rsCfg: (RsConfig & { vaults?: Record<string, string>; supply?: number }) | null = null;
 let rsOpen = false; // 💰 claim panel is hidden until the user taps the 💰 chip
+let descOpen = false; // collection description 'Read more' stays open across re-renders
 let vview: VaultView | null = null; // on-chain RevShareVault claim card (only when the founder set vaults up)
 document.title = `${COL.name} · MultiSea`;
 const $ = (s: string, r: ParentNode = document) => r.querySelector(s) as HTMLElement;
@@ -422,6 +423,8 @@ function header() {
   const volTip = deployedChains.map(c => `<div class="tipr">${logo(c)}<span>${chains[c].name}</span><b>${pc[c] && Object.keys(pc[c].volume).length ? Object.entries(pc[c].volume).map(([k, v]) => fmt(v as number) + ' ' + k).join(' + ') : pc[c]?.historyComplete ? '0' : '-'}</b></div>`).join('');
   const fl = listsReady ? summary?.floor : undefined;
   const listedPct = !listsReady ? '…' : summary?.listedCount != null && COL.supply ? ((100 * summary.listedCount) / COL.supply).toFixed(1) + '%' : '-';
+  const flTip = listsReady && fl && !/^W?ETH$/.test(fl.currency) ? ` title="${esc(`${fmt(fl.price)} ${fl.currency} ≈ ${fmt(fl.priceEth)} ETH`)}"` : '';
+  const flVal = !listsReady ? '…' : fl ? `${logo(fl.chain)}<span class="flpx">${fmt(fl.price)} ${esc(fl.currency)}</span>${/^W?ETH$/.test(fl.currency) ? '' : `<small class="fleth">≈ ${fmt(fl.priceEth)} ETH</small>`}` : '-';
   const avatarSrc = media(ovr.logo) || COL.logo || (items[0] ? thumbUrl(items[0].id) : '');
   return `
   <div class="banner ${ovr.banner || COL.banner ? 'has-img' : ''}" style="${ovr.banner || COL.banner ? `background-image:url(${media(ovr.banner) || COL.banner})` : ''}">
@@ -436,7 +439,7 @@ function header() {
     </div>
     <div class="stats">
       <div class="stat tip"><b>${volMain}</b><span>Total volume ⓘ</span><div class="tipbox">${volTip}${pc.bitcoin ? `<div class="tipr">${logo('bitcoin')}<span>Bitcoin floor</span><b>${pc.bitcoin.floorSats ? ordKit!.D.fmtBtc(pc.bitcoin.floorSats) : '-'}</b></div>` : ''}<div class="tipnote">${summary?.volumeSource === 'opensea' ? 'Source: OpenSea API' : 'On-chain Seaport 1.6 sales'}${primVol ? ' + primary mints' : ''}</div></div></div>
-      <div class="stat"><b>${!listsReady ? '…' : fl ? `${logo(fl.chain)} ${fmt(fl.price)} ${esc(fl.currency)}${/^W?ETH$/.test(fl.currency) ? '' : ` (≈ ${fmt(fl.priceEth)} ETH)`}` : '-'}</b><span>Floor price${summary?.listingsAvailable ? '' : ' <i class="need" title="' + esc(summary?.listingsReason) + '">needs OpenSea API key</i>'}</span></div>
+      <div class="stat floorstat"><b${flTip}>${flVal}</b><span>Floor price${summary?.listingsAvailable ? '' : ' <i class="need" title="' + esc(summary?.listingsReason) + '">needs OpenSea API key</i>'}</span></div>
       <div class="stat"><b>${COL.supply ? COL.supply.toLocaleString() : '-'}</b><span>Items</span></div>
       <div class="stat tip"><b>${summary ? Math.max(1, summary.owners - holderCut).toLocaleString() : '-'}</b><span>Owners ⓘ</span><div class="tipbox">${deployedChains.map(c => `<div class="tipr">${logo(c)}<span>${chains[c].name}</span><b>${pc[c]?.ok ? pc[c].holders : '-'}</b></div>`).join('')}<div class="tipnote">Unique across chains, vault/escrow excluded${holderCut ? ', wallets linked to one profile counted once' : ''}</div></div></div>
       <div class="stat"><b>${listedPct}</b><span>Listed</span></div>
@@ -444,7 +447,7 @@ function header() {
       ${mcapStatHtml(mcapFromFloor(fl?.price ?? null, fl?.currency ?? null, COL.supply, rates))}
     </div>
   </div>
-  <div class="descrow"><p class="desc">${esc(ovr.description || COL.description)}</p><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] || (DYN && dynCanBridge()) ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>
+  <div class="descrow"><div class="descmore${descOpen ? ' open' : ''}"><p class="desc">${esc(ovr.description || COL.description)}</p>${(ovr.description || COL.description) ? `<button type="button" class="desctog" data-act="descmore" hidden>${descOpen ? 'Read less' : 'Read more'}</button>` : ''}</div><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] || (DYN && dynCanBridge()) ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>
   ${rsOpen ? vaultCardHtml(vview, rsCfg, !!wallet.address) : ''}
   <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button>${DYN && (!dynCanBridge() || dynBridgeOff) ? '' : `<button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button>`}</div>
   <div class="chips"><button class="chip allchip ${st.chains.size ? '' : 'on'}" data-chain="">All <em>${(DYN && COL.supply ? COL.supply : items.length).toLocaleString()}</em></button>${deployedChains.map(c => `<button class="chip ${st.chains.has(c) ? 'on' : ''}" data-chain="${c}">${logo(c)}${chains[c].name}${(DYN ? ownersLiveAt && pc[c] : pc[c]) || c === 'bitcoin' ? ` <em>${chipCount(c).toLocaleString()}</em>` : ''}${c === 'bitcoin' && pc[c]?.floorSats ? ` <span class="chfl">floor ${ordKit!.D.fmtBtc(pc[c].floorSats)} · ${ordKit!.D.fmtSats(pc[c].floorSats)}${btcUsdR ? ' · ' + ordKit!.D.fmtUsd(pc[c].floorSats, btcUsdR) : ''}</span>` : ''}${chains[c].note ? ' <i class="need">' + esc(chains[c].note) + '</i>' : ''}</button>`).join('')}${btcSoonChip()}</div>`;
@@ -671,12 +674,24 @@ function modal(id: number) {
   if (FW_ON) import('./footkit').then(async k => { fwkit = k; const r = await k.walletUsd([id]).catch(() => null); const v = r ? r.get(id) ?? null : null; fwv.set(id, v); const el = m.querySelector(`[data-fwm="${id}"]`); if (el) el.innerHTML = k.walletBadge(id, v, true).replace('Wallet: -', 'Wallet: unavailable'); });
 }
 
+function syncDescToggle() {
+  const wrap = document.querySelector('.descmore');
+  if (!wrap) return;
+  const p = wrap.querySelector('.desc') as HTMLElement | null;
+  const btn = wrap.querySelector('.desctog') as HTMLButtonElement | null;
+  if (!p || !btn) return;
+  if (descOpen) { wrap.classList.add('open'); btn.hidden = false; btn.textContent = 'Read less'; return; }
+  wrap.classList.remove('open');
+  btn.textContent = 'Read more';
+  btn.hidden = p.scrollHeight <= p.clientHeight + 1;
+}
+
 function render() {
   const y = window.scrollY;
   app.innerHTML = `${navHtml()}
   ${header()}<div class="content">${st.tab === 'items' ? (soonOn ? btcSoonView() : itemsView()) : st.tab === 'activity' ? activityView() : st.tab === 'holders' ? holdersView() : st.tab === 'bridge' ? '<div id="bridgebox"></div>' : chainsView()}</div>`;
   window.scrollTo(0, y);
-  applyBridgeFlag(); if (st.tab === 'items') { fwFill(); iwFill(); }
+  applyBridgeFlag(); syncDescToggle(); if (st.tab === 'items') { fwFill(); iwFill(); }
   const on = document.querySelector<HTMLElement>('.chips .chip.on'); if (on) { const r = on.parentElement!; r.scrollLeft = on.offsetLeft - r.offsetLeft - 12; }
   if (st.tab === 'bridge') { const box = document.getElementById('bridgebox')!;
     // Mounted once, then the same element is re-attached: the many async render() calls on this page must not wipe an
@@ -706,6 +721,12 @@ app.addEventListener('click', e => {
   const act = t.closest('[data-act]') as HTMLElement;
   const ca = (e.target as HTMLElement).closest('[data-cancelall]') as HTMLElement | null;
   if (ca) { const k = ca.dataset.cancelall!; import('./sell').then(m => m.cancelAllNative(k, myNative()[k] || 0, () => { const me = wallet.address?.toLowerCase(); [...listMap].forEach(([id, l]) => { if (l.source === 'multisea' && l.chain === k && l.seller?.toLowerCase() === me) listMap.delete(id); }); render(); })); return; }
+  if (act?.dataset.act === 'descmore') {
+    descOpen = !descOpen;
+    const wrap = act.closest('.descmore');
+    if (wrap) { wrap.classList.toggle('open', descOpen); act.textContent = descOpen ? 'Read less' : 'Read more'; }
+    return;
+  }
   if (act?.dataset.act === 'edit') { openEdit({ slug: COL.slug, name: COL.name, description: ovr.description || COL.description, ...ovr }, c => { ovr = DYN ? { ...ovr, ...c } : c; render(); }); return; }
   if (act?.dataset.act === 'makeoffer') { openMakeOffer({ slug: COL.slug, name: COL.name, deployments: COL.deployments }, () => { loadOfferData().then(() => render()); }); return; }
   if (act?.dataset.act === 'rsvtoggle') { rsOpen = !rsOpen; render(); return; }
@@ -728,6 +749,7 @@ app.addEventListener('change', e => {
   st.limit = 60; render(); dynFill();
 });
 let qt: any; app.addEventListener('input', e => { const t = e.target as HTMLInputElement; if (!t.classList.contains('search')) return; clearTimeout(qt); qt = setTimeout(() => { st.q = t.value.trim().toLowerCase(); dynFindId(); render(); const s = $('.search') as HTMLInputElement; s.focus(); s.setSelectionRange(s.value.length, s.value.length); }, 250); });
+addEventListener('resize', () => { if (!descOpen) syncDescToggle(); });
 bindNav(() => { if (st.status === 'mine') st.status = 'all'; });
 async function refreshEditable() {
   editable = false; founder = false;

@@ -10,11 +10,16 @@ a{color:#d9d9d9;text-decoration:none}button,select,input{font:inherit;color:inhe
 .banner-art img{width:100%;height:100%;object-fit:cover;aspect-ratio:1}
 .banner-fade{position:absolute;inset:0;background:linear-gradient(180deg,#00000010 0%,#000000aa 55%,#000000 100%)}
 .hero{position:relative;display:flex;gap:18px;align-items:flex-end;padding:0 24px}
+.hero-txt{min-width:0;flex:1}
+.hero-txt h1{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .avatar{width:96px;height:96px;border-radius:14px;border:3px solid #000000;object-fit:cover;background:#222}
 h1{margin:0;font-size:34px;font-weight:800;letter-spacing:-.5px}.verified{display:inline-grid;place-items:center;width:22px;height:22px;background:#d9d9d9;border-radius:50%;font-size:13px;vertical-align:middle}.rsbadge{display:inline-grid;place-items:center;width:22px;height:22px;margin-left:6px;vertical-align:middle;font-size:15px;line-height:1;text-decoration:none;border-radius:50%}.rsbadge:hover{background:#1c1c1c}
-.by{display:flex;gap:4px;align-items:center;margin-top:6px;color:#bbb;font-size:13px}.by span{margin-left:6px}
+.by{display:flex;gap:4px;align-items:center;margin-top:6px;color:#bbb;font-size:13px;flex-wrap:nowrap;min-width:0}.by span{margin-left:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stats{position:relative;display:flex;gap:34px;padding:18px 24px 20px;flex-wrap:wrap}
 .stat{display:flex;flex-direction:column}.stat b{font-size:18px;font-weight:700;display:flex;gap:6px;align-items:center}.stat span{color:#9a9aa3;font-size:12px}
+.floorstat b{flex-wrap:nowrap;min-width:0;max-width:100%}
+.flpx{white-space:nowrap}
+.fleth{color:#8a8a93;font-size:10px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;line-height:1.2}
 .tip{position:relative;cursor:help}.tipbox{display:none;position:absolute;top:100%;left:0;z-index:30;background:#1a1a1a;border:1px solid #262626;border-radius:12px;padding:10px;min-width:240px;box-shadow:0 10px 30px #000a}
 .tip:hover .tipbox,.tip:focus .tipbox,.tip:active .tipbox{display:block}.tipr{display:flex;gap:8px;align-items:center;padding:4px 0}.tipr span{flex:1;color:#ccc!important;font-size:13px!important}.tipr b{font-size:13px}.tipnote{font-size:11px;color:#777;margin-top:6px}
 .need{font-style:normal;font-size:10px;background:#3b2a12;color:#f5b450;border-radius:6px;padding:1px 6px;margin-left:4px;white-space:nowrap}
@@ -100,7 +105,11 @@ img.broken{opacity:.15}
 .ccname{font-weight:800;font-size:18px}.ccchains{display:flex;gap:4px;margin:6px 0 12px}.ccstats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.ccstats span{display:block;color:#9a9a9a;font-size:11px}.ccstats b{font-size:13px}
 .foot{display:flex;gap:8px;align-items:center;justify-content:center;color:#8a8a8a;font-size:12px;padding:24px;border-top:1px solid #262626}
 .banner.has-img{background-size:cover;background-position:center}.hero2{position:relative;display:flex;gap:18px;align-items:flex-end;padding:0 24px}
-.descrow{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;padding:0 24px;flex-wrap:wrap}.descrow .desc{padding:0;flex:1;min-width:260px}
+.descrow{display:flex;gap:16px;align-items:flex-start;justify-content:space-between;padding:0 24px;flex-wrap:wrap}.descrow .descmore{flex:1;min-width:260px}.descrow .descmore .desc{padding:0;margin:0 0 2px}
+.descmore .desc{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.descmore.open .desc{-webkit-line-clamp:unset;line-clamp:unset;overflow:visible}
+.desctog{background:none;border:0;padding:0;margin:0 0 6px;color:#9a9aa3;font-size:13px;font-weight:600;cursor:pointer}
+.desctog:hover{color:#e5e5e5}
 .links{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.links a{background:#141414;border:1px solid #262626;border-radius:10px;padding:6px 10px;font-size:13px;color:#d4d4d4}
 .editbtn{background:linear-gradient(90deg,var(--beam-blue),var(--beam-cyan));color:#000000;border:0;border-radius:10px;padding:7px 12px;font-weight:800;cursor:pointer}
 .page{max-width:820px;margin:0 auto;padding:24px 18px 60px}.page h2{margin:4px 0 8px}
