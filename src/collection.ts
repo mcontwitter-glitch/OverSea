@@ -2,12 +2,18 @@ import { shareBtns } from './share';
 import { ISLAND_CHAINS, islandTba, islandWalletUrl, islandWallet2, iwLive, iwLiveCached } from './islandkit';
 import type { FwChain } from './footkit';
 import GATES from '../config/gates.json';
-import { applyBridgeFlag, bridgeEnabled } from './bridgeflag';
+import { applyBridgeFlag, bridgeEnabled, bridgeOffFor } from './bridgeflag';
+import * as D from './dyncore';
+import * as L from './dynload';
+import { putColCache } from './colcache';
+import { imageSrc, installNftImgFallback } from './datauri';
+import { agentBadgeHtml, type AgentInfo } from './agentbadge';
+import { listSupport, sellBtnState, sellBtnHtml } from './sellui';
 import { btcAny } from './btcbridgeflag';
 import './style.css';
 import CFG from '../config/collections.json';
 import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient } from './wallet';
-import { navHtml, bindNav, media , usdRates, type UsdRates, mcapFromFloor, mcapStatHtml, priceInEth, usdTitle } from './shell';
+import { navHtml, bindNav, soon, media , usdRates, type UsdRates, mcapFromFloor, mcapStatHtml, priceInEth, usdTitle } from './shell';
 import { nftNameHtml, nftTitle } from './nftname';
 import { anyOffersLive, loadOffers, offerStatHtml, bestOfferOn, myOpenOffers, openMakeOffer, openAccept, openCancel, offerUsd, type OffersPayload, type Offer } from './offers';
 import { openEdit, linksHtml } from './edit';
@@ -30,7 +36,26 @@ type Loc = { chain: string; owner: string; also?: { chain: string; owner: string
 const chains = { ...CFG.chains } as Record<string, Chain>; // own copy: the Bitcoin entry added below must not leak into the shared EVM chain list (checkout, balances)
 const params = new URLSearchParams(location.search);
 const pathSlug = location.pathname.match(/^\/c\/([a-z0-9-]+)/)?.[1] || CFG.default;
-const COL = CFG.collections.find(c => c.slug === pathSlug)!;
+const app = document.getElementById('app')!;
+// Built-in collections (config/collections.json) read their snapshot from /data/<slug>/. Any other slug is a community
+// (submitted / launchpad) collection: same page, same renderers, but its record, items, owners and listings come live from
+// the Worker (src/dyncore.ts). Ranks and trait filters only appear when trait data exists, which community collections lack.
+const BUILTIN = CFG.collections.find(c => c.slug === pathSlug);
+const DYN = !BUILTIN;
+let dynRec: any = null, dynSnap: import('./colcache').ColSnap | null = null, dynRange = { idStart: 1, idEnd: 0, supply: 0 };
+if (DYN) {
+  app.innerHTML = `${navHtml()}<section class="page"><div class="spin"></div> Loading…</section>`;
+  const r = await L.loadRecord(pathSlug);
+  if (r.state !== 'ok') {
+    app.innerHTML = `${navHtml()}<section class="page">${r.state === 'offline' ? soon('This collection page') : '<h2>Collection not found</h2><p><a href="/">Back to collections</a></p>'}</section>`;
+    bindNav(); await new Promise<void>(() => {});
+  } else {
+    dynRec = r.rec; dynSnap = r.cached; dynRange = D.rangeOf(dynRec);
+    if (!dynRange.idEnd) dynRange = D.rangeOf(dynRec, await L.chainSupply(dynRec));
+    installNftImgFallback();
+  }
+}
+const COL = (BUILTIN || D.colFromRecord(dynRec, dynRange)) as (typeof CFG.collections)[number];
 const DATA = `/data/${COL.slug}/`;
 // Live listings start now, in parallel with the snapshot JSON, and do not wait for /health.
 const listingsLiveP: Promise<[Response | null, Response | null]> = API
@@ -40,12 +65,11 @@ const listingsLiveP: Promise<[Response | null, Response | null]> = API
     ])
   : Promise.resolve([null, null]);
 // Owner-editable overrides (logo, banner, description, links) served by the Worker when online.
-let ovr: any = {}; let editable = false; let founder = false;
+let ovr: any = DYN ? dynRec : {}; let editable = false; let founder = false;
 let rsCfg: (RsConfig & { vaults?: Record<string, string>; supply?: number }) | null = null;
 let rsOpen = false; // 💰 claim panel is hidden until the user taps the 💰 chip
 let vview: VaultView | null = null; // on-chain RevShareVault claim card (only when the founder set vaults up)
 document.title = `${COL.name} · MultiSea`;
-const app = document.getElementById('app')!;
 const $ = (s: string, r: ParentNode = document) => r.querySelector(s) as HTMLElement;
 const esc = (s: any) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 const short = (a?: string) => (a ? a.slice(0, 6) + '…' + a.slice(-4) : '-');
@@ -55,8 +79,8 @@ const gw = (COL.ipfsGateways as string[]);
 const img = (p: string) => `<img loading="lazy" decoding="async" src="${gw[0]}${p}" data-p="${p}" data-g="0" onerror="window.__imgFallback(this)">`;
 // Local WebP thumbnails served by the site (scripts/thumbs.mjs). Falls back to IPFS if a thumb is missing.
 const BASE = import.meta.env.BASE_URL;
-const thumbUrl = (id: number, tier: 's' | 'm' = 's') => `${BASE}img/${COL.slug}/${tier}/${id}.webp`;
-const thumb = (it: Item, eager = false, size = 384) => `<img src="${thumbUrl(it.id)}" width="${size}" height="${size}" alt="${esc(nftTitle(it.name, it.id))}" decoding="async" ${eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} data-p="${it.image}" data-g="-1" onerror="window.__imgFallback(this)">`;
+const thumbUrl = (id: number, tier: 's' | 'm' = 's') => (DYN ? imageSrc(itemIdx.get(id)?.image, API) : `${BASE}img/${COL.slug}/${tier}/${id}.webp`);
+const thumb = (it: Item, eager = false, size = 384) => DYN ? dynImg(it, eager, size) : `<img src="${thumbUrl(it.id)}" width="${size}" height="${size}" alt="${esc(nftTitle(it.name, it.id))}" decoding="async" ${eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} data-p="${it.image}" data-g="-1" onerror="window.__imgFallback(this)">`;
 (window as any).__imgFallback = (el: HTMLImageElement) => { const g = +el.dataset.g! + 1; if (g === 0 && el.dataset.hi) { el.removeAttribute('data-hi'); } if (g < gw.length) { el.dataset.g = String(g); el.src = gw[g] + el.dataset.p; } else el.classList.add('broken'); };
 const ago = (ts: number | null) => { if (!ts) return '-'; const s = Date.now() / 1000 - ts; return s < 3600 ? `${Math.max(1, Math.floor(s / 60))}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
 const osUrl = (chain: string, id: number) => { const dep = COL.deployments.find(d => d.chain === chain); const s = chains[chain]?.openseaSlug; return dep && s ? `https://opensea.io/item/${s}/${dep.address.toLowerCase()}/${id}` : null; };
@@ -70,12 +94,13 @@ const decodeItems = (m: ItemsMin | null): Item[] => !m ? [] : m.i.map(r => ({ id
 const decodeOwners = (m: any): Record<string, Loc> => { const o: Record<string, Loc> = {}; if (!m) return o;
   for (const [id, a] of Object.entries(m.d as Record<string, number[]>)) { o[id] = { chain: m.chains[a[0]], owner: m.addrs[a[1]] }; for (let k = 2; k < a.length; k += 2) (o[id].also ??= []).push({ chain: m.chains[a[k]], owner: m.addrs[a[k + 1]] }); }
   return o; };
-const [summary, itemsMin, traits, ownersMin, listings] = await Promise.all([
+const dynInit: [any, ItemsMin | null, any, any, Listing[]] = [D.emptySummary(), null, { traits: {} }, null, []];
+const [summary, itemsMin, traits, ownersMin, listings] = DYN ? dynInit : await Promise.all([
   j<any>('summary.json', null), j<ItemsMin | null>('items.min.json', null), j<any>('traits.json', { traits: {} }),
   j<any>('owners.min.json', null), j<Listing[]>('listings.json', []),
 ]);
-const items = itemsMin ? decodeItems(itemsMin) : await j<Item[]>('items.json', []);
-const owners = ownersMin ? decodeOwners(ownersMin) : await j<Record<string, Loc>>('owners.json', {});
+const items = itemsMin ? decodeItems(itemsMin) : DYN ? [] as Item[] : await j<Item[]>('items.json', []);
+const owners = ownersMin ? decodeOwners(ownersMin) : DYN ? {} as Record<string, Loc> : await j<Record<string, Loc>>('owners.json', {});
 // The snapshot above is from build time; overlay live ownerOf reads so bridged / transferred items show on their current chain.
 let ownersLiveAt: number | null = null;
 // Multi-wallet profiles: wallet -> profile wallet for linked holders; merged into one Holders row / one Owner.
@@ -90,7 +115,7 @@ async function loadLiveOwners() {
   try {
     const tl = performance.now(); const r = await (await import('./liveowners')).liveOwners(COL as any, owners); perf.liveOwnersMs = performance.now() - tl; perf.liveOwnersSinceLoadMs = performance.now() - t0;
     if (r) {
-      for (const k of Object.keys(owners)) if (+k >= 0) delete owners[k]; Object.assign(owners, r.owners); ownersLiveAt = r.at; applySolana();
+      for (const k of Object.keys(owners)) if (+k >= 0) delete owners[k]; Object.assign(owners, r.owners); ownersLiveAt = r.at; applySolana(); dynSync();
       if (summary) {
         const uniq = new Set(Object.values(owners).flatMap(l => [l, ...(l.also || [])]).map(l => l.owner.toLowerCase()));
         if (uniq.size) summary.owners = uniq.size;
@@ -106,6 +131,87 @@ async function loadLiveOwners() {
     }
   } catch {}
   document.documentElement.dataset.ownersLive = ownersLiveAt ? '1' : '0';
+}
+// ---- Community collections (DYN): items come live from the Worker's OpenSea proxy, a page at a time, plus every listed or held id. ----
+const itemIdx = new Map<number, Item>(); // id -> item; the grid, search and the item card all read `items`
+let dynPrefix = ''; // "Ohmie" from "Ohmie #226", to name items the proxy has not returned yet
+const dynDep = (chain?: string) => COL.deployments.find(d => d.chain === chain) || COL.deployments[0];
+const dynName = (id: number) => (dynPrefix ? `${dynPrefix} #${id}` : `#${id}`);
+function dynAdd(n: any): Item | null {
+  const id = Number(n?.id); if (!Number.isInteger(id)) return null;
+  const cur = itemIdx.get(id) as any;
+  if (!dynPrefix && typeof n.name === 'string') { const p = n.name.replace(/\s*#?\s*\d+\s*$/, '').trim(); if (p && p !== n.name.trim()) dynPrefix = p; }
+  if (cur) {
+    if (n.image && (cur.ph || !cur.image)) { cur.image = n.image; cur.ph = false; if (n.name) cur.name = n.name; }
+    if (n.imageAlt && !cur.imageAlt) cur.imageAlt = n.imageAlt;
+    return cur;
+  }
+  const chain = n.chain || owners[id]?.chain || COL.deployments[0].chain;
+  const real = !!n.image;
+  const it: any = { id, name: n.name || dynName(id), image: n.image || (API ? `${API}/img/nft/${chain}/${dynDep(chain).address}/${id}` : ''), attrs: [], score: 0, rank: 0, color: '#1a1a1a', chain, imageAlt: n.imageAlt, ph: !real };
+  itemIdx.set(id, it); items.push(it); return it;
+}
+const itemById = (id: number): Item | undefined => items.find(i => i.id === id) || (DYN && id >= 0 ? dynAdd({ id }) || undefined : undefined);
+function dynImg(it: Item, eager = false, size = 384) {
+  const x = it as any; const s = imageSrc(x.image, API); if (!s) return '';
+  const altSrc = x.imageAlt && x.imageAlt !== x.image ? (imageSrc(x.imageAlt, API) || x.imageAlt) : '';
+  const dep = x.chain ? COL.deployments.find(d => d.chain === x.chain) : null;
+  const resolve = dep && API ? `${API}/img/nft/${x.chain}/${dep.address}/${it.id}` : '';
+  return `<img src="${esc(s)}" width="${size}" height="${size}" alt="" ${eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} data-img="${esc(x.image || '')}" data-img-api="${esc(API)}"${altSrc ? ` data-img-alt="${esc(altSrc)}"` : ''}${resolve ? ` data-img-resolve="${esc(resolve)}"` : ''} onerror="window.__nftImgFb&&window.__nftImgFb(this)">`;
+}
+// Listed ids and ids the connected wallet holds always have an item, even before the proxy's pages reach them.
+function dynSync() {
+  if (!DYN) return;
+  listMap.forEach((l: any, id) => { dynAdd({ id, name: l.name, image: l.image, imageAlt: l.imageAlt, chain: l.chain }); });
+  const me = wallet.address?.toLowerCase();
+  if (me) for (const [k, loc] of Object.entries(owners)) { const id = +k; if (!itemIdx.has(id) && (loc.owner.toLowerCase() === me || loc.also?.some(a => a.owner.toLowerCase() === me))) dynAdd({ id, chain: loc.chain }); }
+}
+const dynNext = new Map<string, string | null>(); // chain -> next cursor; absent = first page not fetched, null = no more
+const dynBusy = new Set<string>();
+const dynChains = () => (st.chains.size ? [...st.chains].filter(c => COL.deployments.some(d => d.chain === c)) : [COL.deployments[0].chain]);
+const dynHasMore = () => DYN && st.status === 'all' && !st.q && dynChains().some(c => dynNext.get(c) !== null);
+async function dynPage(c: string): Promise<boolean> {
+  if (dynBusy.has(c) || dynNext.get(c) === null) return false; dynBusy.add(c);
+  try {
+    const nx = dynNext.get(c); const r = await fetch(`${API}/os/${COL.slug}/items?chain=${c}${nx ? '&next=' + encodeURIComponent(nx) : ''}`);
+    if (!r.ok) return false;
+    const j = await r.json(); for (const n of j.nfts || []) dynAdd({ ...n, chain: n.chain || c });
+    dynNext.set(c, j.next || null); render(); dynPersist(); return true;
+  } catch { return false; } finally { dynBusy.delete(c); }
+}
+// Fetch pages until the grid has a screenful for the current chain / filters.
+async function dynFill() {
+  if (!DYN || st.status !== 'all' || st.q) return;
+  for (let g = 0; g < 4; g++) {
+    if (filtered().length >= st.limit) return;
+    const c = dynChains().find(x => dynNext.get(x) !== null && !dynBusy.has(x)); if (!c) return;
+    if (!(await dynPage(c))) return;
+  }
+}
+function dynPersist() { if (DYN) putColCache(COL.slug, { at: Date.now(), collection: { ...ovr, supply: COL.supply, idStart: (COL as any).idStart, idEnd: (COL as any).idEnd }, stats: dynStats, items: items.slice(0, 200) as any[], chain: '', next: null }).catch(() => {}); }
+let dynStats: Record<string, any> = {};
+function dynApplyStats(st2: Record<string, any>) {
+  dynStats = st2; const owned = D.applyStats(summary, st2);
+  if (!ownersLiveAt && owned) summary.owners = owned;
+}
+// Community pages load items a page at a time, so with no filter the item count is the supply (or the chain's live count).
+const dynTotal = (traitFilter: boolean): string | null => {
+  if (!DYN || st.status !== 'all' || st.q || traitFilter) return null;
+  if (!st.chains.size) return COL.supply ? COL.supply.toLocaleString() : null;
+  return ownersLiveAt ? Object.values(owners).filter(l => onChain(l, st.chains)).length.toLocaleString() : null;
+};
+const dynCanBridge = () => D.canBridgeRec(dynRec);
+let dynBridgeOff = false;
+let dynNative: { chains?: Record<string, unknown> } | null = null;
+// Search by id for a token the proxy has not returned yet.
+function dynFindId() { if (!DYN || !/^\d+$/.test(st.q)) return; const id = +st.q; if (id >= ((COL as any).idStart ?? 1) && id <= (COL as any).idEnd && !itemIdx.has(id)) dynAdd({ id }); }
+async function dynBoot() {
+  if (dynSnap?.items) for (const n of dynSnap.items) dynAdd(n);
+  if (dynSnap?.stats) dynApplyStats(dynSnap.stats);
+  dynFill();
+  fetch(`${API}/os/${COL.slug}/stats`).then(r => r.ok ? r.json() : null).then(j => { if (j?.stats) { dynApplyStats(j.stats); render(); dynPersist(); } }).catch(() => {});
+  fetch(`${API}/native/config/${COL.slug}`).then(r => r.ok ? r.json() : null).then(j => { if (j) { dynNative = j; render(); } }).catch(() => {});
+  bridgeOffFor(COL.slug).then(o => { if (o) { dynBridgeOff = true; if (st.tab === 'bridge') st.tab = 'items'; render(); } });
 }
 let activity: Row[] = []; let activityLoaded = false; let activityState: 'loading' | 'ok' | 'error' = 'loading';
 let activityMore = false; // browser fallback or LayerZero legs still running after the first paint
@@ -205,7 +311,7 @@ async function loadLiveListings() {
       fillMap([...(os.length ? os : listings).map(l => eth({ ...l, source: 'opensea' as const })), ...nat.map(l => eth({ ...l, source: 'multisea' as const }))]);
       ordById.forEach((o, id) => { if (o.priceSats != null) addOrdListing(id, o); });
     } catch { fillMap(listings); ordById.forEach((o, id) => { if (o.priceSats != null) addOrdListing(id, o); }); }
-    listsReady = true; syncListedHeader();
+    listsReady = true; syncListedHeader(); dynSync();
   })();
   try { await listingsInflight; } finally { listingsInflight = null; }
 }
@@ -239,7 +345,7 @@ async function loadSolana() {
     const SX = await import('./solexist');
     const cid = await (readClient(orig.chain) as any).readContract({ address: orig.address, abi: SX.DROP_CID, functionName: 'collectionId' }) as string;
     if (!(await SX.hasSolanaSide(cid))) return;
-    const m = await SX.solCopies(cid, items.filter(it => it.id >= 0).map(it => it.id));
+    const m = await SX.solCopies(cid, DYN ? Array.from({ length: (COL as any).idEnd - ((COL as any).idStart ?? 1) + 1 }, (_, i) => ((COL as any).idStart ?? 1) + i) : items.filter(it => it.id >= 0).map(it => it.id));
     const vals = [...m.values()];
     solState = { cid, collection: SX.collectionOf(cid), created: vals.filter(v => v).length, locked: vals.filter(v => v === 'locked').length, active: new Map([...m].filter(([, o]) => o && o !== 'locked') as [number, string][]) };
     (chains as any).solana = { name: 'Solana', chainId: 0, native: 'SOL', openseaSlug: null, explorer: 'https://solscan.io' };
@@ -315,7 +421,7 @@ function header() {
   const volMain = Object.keys(vol).length ? Object.entries(vol).map(([c, v]) => `${fmt(v as number)} ${c}`).join(' + ') : '-';
   const volTip = deployedChains.map(c => `<div class="tipr">${logo(c)}<span>${chains[c].name}</span><b>${pc[c] && Object.keys(pc[c].volume).length ? Object.entries(pc[c].volume).map(([k, v]) => fmt(v as number) + ' ' + k).join(' + ') : pc[c]?.historyComplete ? '0' : '-'}</b></div>`).join('');
   const fl = listsReady ? summary?.floor : undefined;
-  const listedPct = !listsReady ? '…' : summary?.listedCount != null ? ((100 * summary.listedCount) / COL.supply).toFixed(1) + '%' : '-';
+  const listedPct = !listsReady ? '…' : summary?.listedCount != null && COL.supply ? ((100 * summary.listedCount) / COL.supply).toFixed(1) + '%' : '-';
   const avatarSrc = media(ovr.logo) || COL.logo || (items[0] ? thumbUrl(items[0].id) : '');
   return `
   <div class="banner ${ovr.banner || COL.banner ? 'has-img' : ''}" style="${ovr.banner || COL.banner ? `background-image:url(${media(ovr.banner) || COL.banner})` : ''}">
@@ -323,7 +429,7 @@ function header() {
     <div class="hero">
       <img class="avatar" src="${avatarSrc}" alt="">
       <div class="hero-txt">
-        <h1>${esc(COL.name)} <span class="verified">✓</span>${revshareBadgeHtml(COL.slug, rsCfg)}</h1>
+        <h1>${esc(COL.name)}${DYN ? '' : ' <span class="verified">✓</span>'}${revshareBadgeHtml(COL.slug, rsCfg)}</h1>
         <div class="by">${deployedChains.map(c => logo(c)).join('')}<span>${ordSoon() ? `${deployedChains.length} chains · Bitcoin coming soon` : ORD?.demo ? `${deployedChains.length - 1} chains + Bitcoin (demo)` : `${deployedChains.length} chains`} · ${COL.standard}</span></div>
         ${shareBtns(COL.slug, COL.name)}
       </div>
@@ -331,24 +437,24 @@ function header() {
     <div class="stats">
       <div class="stat tip"><b>${volMain}</b><span>Total volume ⓘ</span><div class="tipbox">${volTip}${pc.bitcoin ? `<div class="tipr">${logo('bitcoin')}<span>Bitcoin floor</span><b>${pc.bitcoin.floorSats ? ordKit!.D.fmtBtc(pc.bitcoin.floorSats) : '-'}</b></div>` : ''}<div class="tipnote">${summary?.volumeSource === 'opensea' ? 'Source: OpenSea API' : 'On-chain Seaport 1.6 sales'}${primVol ? ' + primary mints' : ''}</div></div></div>
       <div class="stat"><b>${!listsReady ? '…' : fl ? `${logo(fl.chain)} ${fmt(fl.price)} ${esc(fl.currency)}${/^W?ETH$/.test(fl.currency) ? '' : ` (≈ ${fmt(fl.priceEth)} ETH)`}` : '-'}</b><span>Floor price${summary?.listingsAvailable ? '' : ' <i class="need" title="' + esc(summary?.listingsReason) + '">needs OpenSea API key</i>'}</span></div>
-      <div class="stat"><b>${COL.supply.toLocaleString()}</b><span>Items</span></div>
+      <div class="stat"><b>${COL.supply ? COL.supply.toLocaleString() : '-'}</b><span>Items</span></div>
       <div class="stat tip"><b>${summary ? Math.max(1, summary.owners - holderCut).toLocaleString() : '-'}</b><span>Owners ⓘ</span><div class="tipbox">${deployedChains.map(c => `<div class="tipr">${logo(c)}<span>${chains[c].name}</span><b>${pc[c]?.ok ? pc[c].holders : '-'}</b></div>`).join('')}<div class="tipnote">Unique across chains, vault/escrow excluded${holderCut ? ', wallets linked to one profile counted once' : ''}</div></div></div>
       <div class="stat"><b>${listedPct}</b><span>Listed</span></div>
       ${offerStatHtml(offerData.best, st.chains.size === 1 ? [...st.chains][0] : null, offerRates, COL.deployments)}
       ${mcapStatHtml(mcapFromFloor(fl?.price ?? null, fl?.currency ?? null, COL.supply, rates))}
     </div>
   </div>
-  <div class="descrow"><p class="desc">${esc(ovr.description || COL.description)}</p><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>
+  <div class="descrow"><p class="desc">${esc(ovr.description || COL.description)}</p><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] || (DYN && dynCanBridge()) ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>
   ${rsOpen ? vaultCardHtml(vview, rsCfg, !!wallet.address) : ''}
-  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button><button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button></div>
-  <div class="chips"><button class="chip allchip ${st.chains.size ? '' : 'on'}" data-chain="">All <em>${items.length.toLocaleString()}</em></button>${deployedChains.map(c => `<button class="chip ${st.chains.has(c) ? 'on' : ''}" data-chain="${c}">${logo(c)}${chains[c].name}${pc[c] || c === 'bitcoin' ? ` <em>${chipCount(c).toLocaleString()}</em>` : ''}${c === 'bitcoin' && pc[c]?.floorSats ? ` <span class="chfl">floor ${ordKit!.D.fmtBtc(pc[c].floorSats)} · ${ordKit!.D.fmtSats(pc[c].floorSats)}${btcUsdR ? ' · ' + ordKit!.D.fmtUsd(pc[c].floorSats, btcUsdR) : ''}</span>` : ''}${chains[c].note ? ' <i class="need">' + esc(chains[c].note) + '</i>' : ''}</button>`).join('')}${btcSoonChip()}</div>`;
+  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button>${DYN && (!dynCanBridge() || dynBridgeOff) ? '' : `<button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button>`}</div>
+  <div class="chips"><button class="chip allchip ${st.chains.size ? '' : 'on'}" data-chain="">All <em>${(DYN && COL.supply ? COL.supply : items.length).toLocaleString()}</em></button>${deployedChains.map(c => `<button class="chip ${st.chains.has(c) ? 'on' : ''}" data-chain="${c}">${logo(c)}${chains[c].name}${(DYN ? ownersLiveAt && pc[c] : pc[c]) || c === 'bitcoin' ? ` <em>${chipCount(c).toLocaleString()}</em>` : ''}${c === 'bitcoin' && pc[c]?.floorSats ? ` <span class="chfl">floor ${ordKit!.D.fmtBtc(pc[c].floorSats)} · ${ordKit!.D.fmtSats(pc[c].floorSats)}${btcUsdR ? ' · ' + ordKit!.D.fmtUsd(pc[c].floorSats, btcUsdR) : ''}</span>` : ''}${chains[c].note ? ' <i class="need">' + esc(chains[c].note) + '</i>' : ''}</button>`).join('')}${btcSoonChip()}</div>`;
 }
 
 const mobMq = matchMedia('(max-width:640px)'); const isMob = () => mobMq.matches;
 mobMq.addEventListener('change', () => render());
 // One predicate for both the chip counts and the grid: an item is on a chain if its primary or any `also` location is there.
 const onChain = (loc: Loc | undefined, cs: Set<string>) => !!loc && (cs.has(loc.chain) || !!loc.also?.some(a => cs.has(a.chain)));
-const chipCount = (c: string) => items.reduce((n, it) => n + (onChain(owners[it.id], new Set([c])) ? 1 : 0), 0);
+const chipCount = (c: string) => DYN ? Object.values(owners).filter(l => onChain(l, new Set([c]))).length : items.reduce((n, it) => n + (onChain(owners[it.id], new Set([c])) ? 1 : 0), 0);
 function filtered() {
   let arr = items.filter(it => {
     const loc = owners[it.id];
@@ -376,7 +482,7 @@ function sidebar() {
    <div class="side-h"><b>Filters</b><button class="x" data-act="close-side">✕</button></div>
    <div class="grp"><div class="gh">Status</div><label><input type="radio" name="status" value="all" ${st.status === 'all' ? 'checked' : ''}> All</label><label><input type="radio" name="status" value="listed" ${st.status === 'listed' ? 'checked' : ''} ${summary?.listingsAvailable ? '' : 'disabled'}> Listed ${summary?.listingsAvailable ? '' : '<i class="need">needs API key</i>'}</label><label><input type="radio" name="status" value="mine" ${st.status === 'mine' ? 'checked' : ''}> My items ${wallet.address ? `<em>${myCount()}</em>` : '<i class="need">connect wallet</i>'}</label></div>
    <div class="grp"><div class="gh">Chains</div>${deployedChains.map(c => `<label><input type="checkbox" data-chain-cb="${c}" ${st.chains.has(c) ? 'checked' : ''}> ${logo(c)} ${chains[c].name}<em>${summary?.perChain?.[c]?.live ?? '-'}</em></label>`).join('')}</div>
-   <div class="gh pad">Traits</div>
+   ${Object.keys(T).length ? '<div class="gh pad">Traits</div>' : ''}
    ${Object.entries(T).map(([t, vals]) => `<details class="grp" ${st.traits.get(t)?.size ? 'open' : ''}><summary>${esc(t)}<em>${vals.length}</em></summary>${vals.map(v => `<label><input type="checkbox" data-trait="${esc(t)}" value="${esc(v.value)}" ${st.traits.get(t)?.has(v.value) ? 'checked' : ''}> ${esc(v.value)}<em>${v.count}</em></label>`).join('')}</details>`).join('')}
   </aside>`;
 }
@@ -399,6 +505,12 @@ const acceptLabel = (o: Offer) => {
 const acceptBtn = (id: number, cls = '') => { const o = acceptOfferOf(id); if (!o) return ''; return `<button class="buy accept-offer ${cls}" data-accept="${id}">${acceptLabel(o)}</button>`; };
 // Holder: Accept (primary, with native + USD) beside List/Sell (secondary). Hidden for non-holders and when no offer on this item's chain.
 const itemActions = (id: number, cls = '') => {
+  if (DYN) { // Community collections: List / Cancel / Buy state follows which chains MultiSea can list on (/native/config).
+    const l = listMap.get(id); const mine = myChain(id); const loc = owners[id];
+    const ch = mine || l?.chain || loc?.chain || COL.deployments[0].chain;
+    const base = sellBtnHtml(sellBtnState({ me: wallet.address, ownsOnChain: !!mine, listing: l as any, support: listSupport(ch, dynNative?.chains), osSlug: chains[l?.chain || ch]?.openseaSlug }), String(id), cls, fmt);
+    const acc = acceptBtn(id, cls); return acc ? `<div class="offer-actions">${acc}${base}</div>` : base;
+  }
   const acc = acceptBtn(id, cls);
   const held = sellBtn(id, acc ? `ghost ${cls}` : cls);
   if (held !== null) return (acc || held) ? `<div class="offer-actions">${acc}${held || ''}</div>` : '';
@@ -407,17 +519,17 @@ const itemActions = (id: number, cls = '') => {
 };
 const buyBtn = (id: number, cls = '') => itemActions(id, cls);
 function doBuy(id: number) {
-  const l = listMap.get(id); const it = items.find(i => i.id === id); if (!l || !it) return;
+  const l = listMap.get(id); const it = itemById(id); if (!l || !it) return;
   if (l.source === 'multisea') { import('./sell').then(s => s.buyNative(sellItem(id, l.chain), l.orderHash, sid => { listMap.delete(sid); sold.add(sid); owners[sid] = { chain: l.chain, owner: wallet.address! }; render(); }, gid => { listMap.delete(gid); render(); })); return; }
   const dep = COL.deployments.find(d => d.chain === l.chain)!;
   startBuy({ id, name: it.name, img: thumbUrl(it.id), chain: l.chain, contract: dep.address, listing: l },
     sid => { listMap.delete(sid); sold.add(sid); const me = wallet.address!; owners[sid] = { chain: l.chain, owner: me }; render(); },
     gid => { listMap.delete(gid); render(); });
 }
-const sellItem = (id: number, chain: string) => { const it = items.find(i => i.id === id)!; return { id, name: it.name, img: thumbUrl(id), chain, contract: COL.deployments.find(d => d.chain === chain)!.address, slug: COL.slug }; };
+const sellItem = (id: number, chain: string) => { const it = itemById(id)!; return { id, name: it.name, img: thumbUrl(id), chain, contract: COL.deployments.find(d => d.chain === chain)!.address, slug: COL.slug }; };
 // Accept is shown only if this wallet holds the token on a chain that has a live offer (liveowners already excludes omni-escrowed / not isActiveHere).
 const acceptOfferOf = (id: number): Offer | null => { const ch = myChain(id); if (!ch || !anyOffersLive(COL.deployments.filter(d => d.chain === ch))) return null; return bestOfferOn(offerData.offers, ch); };
-const doAccept = (id: number) => { const o = acceptOfferOf(id); const ch = myChain(id); if (!o || !ch) return; const it = items.find(i => i.id === id); if (!it) return; openAccept({ id, name: it.name, img: thumbUrl(id), chain: ch, contract: COL.deployments.find(d => d.chain === ch)!.address, slug: COL.slug, offer: o }, () => { loadOfferData().then(() => render()); }); };
+const doAccept = (id: number) => { const o = acceptOfferOf(id); const ch = myChain(id); if (!o || !ch) return; const it = itemById(id); if (!it) return; openAccept({ id, name: it.name, img: thumbUrl(id), chain: ch, contract: COL.deployments.find(d => d.chain === ch)!.address, slug: COL.slug, offer: o }, () => { loadOfferData().then(() => render()); }); };
 // Buyable listings as cart items (cheapest per item; excludes my own listings).
 function cartItems() {
   const me = wallet.address?.toLowerCase(); const out: any[] = [];
@@ -461,7 +573,7 @@ function iwFill() {
 function card(it: Item, idx = 99) {
   if (isOrd(it.id)) return ordCard(it);
   const loc = owners[it.id]; const l = listMap.get(it.id); const ob = onBtc.get(it.id);
-  return `<div class="card" data-id="${it.id}"><div class="ci" style="background:${it.color || '#1a1a1a'}">${thumb(it, idx < 10)}${ob && !loc ? `<span class="badge btcb" title="On Bitcoin: locked in the Abstract vault, inscribed as ${esc(ob.iid)}">${logo('bitcoin')}</span>` : loc ? `<span class="badge">${logo(loc.chain)}</span>` : `<span class="badge none" title="Not located on any chain (unminted or in vault)">?</span>`}${ob ? '<span class="onbtc">On Bitcoin</span>' : ''}<span class="rank" title="Rarity rank (statistical, out of 4404)">Rank ${it.rank}</span>${fwBadgeFor(it.id)}${iwBadgeFor(it.id)}</div>
+  return `<div class="card" data-id="${it.id}"><div class="ci" style="background:${it.color || '#1a1a1a'}">${thumb(it, idx < 10)}${ob && !loc ? `<span class="badge btcb" title="On Bitcoin: locked in the Abstract vault, inscribed as ${esc(ob.iid)}">${logo('bitcoin')}</span>` : loc ? `<span class="badge">${logo(loc.chain)}</span>` : `<span class="badge none" title="Not located on any chain (unminted or in vault)">?</span>`}${ob ? '<span class="onbtc">On Bitcoin</span>' : ''}${DYN ? '' : `<span class="rank" title="Rarity rank (statistical, out of 4404)">Rank ${it.rank}</span>`}${fwBadgeFor(it.id)}${iwBadgeFor(it.id)}</div>
    <div class="cb"><div class="cn">${nftNameHtml(it.name, it.id)}</div><div class="cp">${l ? `<b>${fmt(l.price)} ${esc(l.currency)}</b>${usd(l)}${srcBadge(l)}` : sold.has(it.id) ? '<span class="ok">Sold to you</span>' : pricePending()}</div>${buyBtn(it.id)}</div></div>`;
 }
 
@@ -476,11 +588,11 @@ function itemsView() {
   const arr = filtered();
   const activeTraits = [...st.traits].flatMap(([t, vs]) => [...vs].map(v => `<button class="pill" data-rm-trait="${esc(t)}" data-v="${esc(v)}">${esc(t)}: ${esc(v)} ✕</button>`)).join('');
   const mob = isMob();
-  return `<div class="bar"><button class="fbtn" data-act="toggle-side"><span class="fi" aria-hidden="true">☰</span> <span>Filters</span></button><input class="search" enterkeyhint="search" placeholder="${mob ? 'Search by ID or trait' : 'Search by name or ID'}" value="${esc(st.q)}"><select class="sort" aria-label="Sort">
-    ${[['price-asc', 'Price: low to high', 'Price ↑'], ['price-desc', 'Price: high to low', 'Price ↓'], ['rarity', 'Rarity: rarest first', 'Rarest'], ['rarity-desc', 'Rarity: common first', 'Common']].map(([v, n, sh]) => `<option value="${v}" ${st.sort === v ? 'selected' : ''}>${mob ? sh : n}</option>`).join('')}</select><button class="sweepbtn" data-act="sweep" title="Buy the cheapest N listings">🧹 Sweep</button></div>
-   <div class="layout">${sidebar()}<section class="main">${ORD?.demo && (!st.chains.size || st.chains.has('bitcoin')) ? `<div class="btcdemo"><b>DEMO DATA</b> The Bitcoin chain here is a signet preview: ${ORD.items.length} mocked Ordinals (real mainnet ${esc(ORD.collection)} artwork) shown to demo the unified view. ${esc(COL.name)} has no real inscriptions. <a href="?demo=0">Hide demo</a></div>` : ''}<div class="count">${arr.length.toLocaleString()} items ${activeTraits ? `<span class="pills">${activeTraits}<button class="pill clr" data-act="clear">Clear all</button></span>` : ''}</div>
+  return `<div class="bar"><button class="fbtn" data-act="toggle-side"><span class="fi" aria-hidden="true">☰</span> <span>Filters</span></button><input class="search" enterkeyhint="search" placeholder="${mob && Object.keys(traits.traits).length ? 'Search by ID or trait' : 'Search by name or ID'}" value="${esc(st.q)}"><select class="sort" aria-label="Sort">
+    ${[['price-asc', 'Price: low to high', 'Price ↑'], ['price-desc', 'Price: high to low', 'Price ↓'], ...(DYN ? [] : [['rarity', 'Rarity: rarest first', 'Rarest'], ['rarity-desc', 'Rarity: common first', 'Common']])].map(([v, n, sh]) => `<option value="${v}" ${st.sort === v ? 'selected' : ''}>${mob ? sh : n}</option>`).join('')}</select><button class="sweepbtn" data-act="sweep" title="Buy the cheapest N listings">🧹 Sweep</button></div>
+   <div class="layout">${sidebar()}<section class="main">${ORD?.demo && (!st.chains.size || st.chains.has('bitcoin')) ? `<div class="btcdemo"><b>DEMO DATA</b> The Bitcoin chain here is a signet preview: ${ORD.items.length} mocked Ordinals (real mainnet ${esc(ORD.collection)} artwork) shown to demo the unified view. ${esc(COL.name)} has no real inscriptions. <a href="?demo=0">Hide demo</a></div>` : ''}<div class="count">${dynTotal(!!activeTraits) ?? arr.length.toLocaleString() + (dynHasMore() ? '+' : '')} items ${activeTraits ? `<span class="pills">${activeTraits}<button class="pill clr" data-act="clear">Clear all</button></span>` : ''}</div>
    ${cancelAllBar()}${myOffersBar()}
-   <div class="grid">${arr.slice(0, st.limit).map((it, k) => card(it, k)).join('')}</div>${arr.length > st.limit ? '<div class="more"><button data-act="more">Load more</button></div>' : ''}</section></div>`;
+   <div class="grid">${arr.slice(0, st.limit).map((it, k) => card(it, k)).join('')}</div>${arr.length > st.limit || dynHasMore() ? '<div class="more"><button data-act="more">Load more</button></div>' : ''}</section></div>`;
 }
 
 function holdersView() {
@@ -521,26 +633,41 @@ function chainsView() {
 
 const D_net = () => (ORD ? ordKit!.D.netLabel(ORD.net) : '');
 function mrowHtml(id: number) {
-  const it = items.find(i => i.id === id)!; const loc = owners[id];
+  const it = itemById(id)!; const loc = owners[id];
+  if (DYN) return `<div class="mrow" data-mrow="${id}"><span>Owned by <b>${loc ? addrLink(loc.owner) : ownersLiveAt ? '-' : '…'}</b></span>${loc ? `<span>${logo(loc.chain)} ${chains[loc.chain]?.name || loc.chain}</span>` : ownersLiveAt ? '<span class="mut">Not live on any chain</span>' : ''}</div>${loc?.also ? `<div class="mut small">Also held on: ${loc.also.map(a => (chains[a.chain]?.name || a.chain) + ' ' + addrLink(a.owner)).join(', ')}</div>` : ''}`;
   return `<div class="mrow" data-mrow="${id}"><span>Owned by <b>${addrLink(loc?.owner)}</b></span>${loc ? `<span>${logo(loc.chain)} ${chains[loc.chain].name}</span>` : '<span class="mut">Not live on any chain</span>'}<span>Rarity rank ${it.rank} / ${items.length}</span><a href="${gw[0]}${it.image}" target="_blank" rel="noopener">Original ↗</a></div>${loc?.also ? `<div class="mut small">Also held on: ${loc.also.map(a => chains[a.chain].name + ' ' + addrLink(a.owner)).join(', ')}</div>` : ''}`;
+}
+// Community item card: traits come per token (GET /os/<slug>/nft), and a bridged copy shows the original's ERC-8004 agent.
+const nftTraits = new Map<number, { type: string; value: string }[]>();
+const nftAgents = new Map<number, AgentInfo>();
+const dynTraitsHtml = (tr?: { type: string; value: string }[]) => !tr ? '<div class="mut small">Loading traits…</div>' : tr.length ? tr.map(x => `<div class="trait"><span>${esc(x.type)}</span><b>${esc(x.value)}</b></div>`).join('') : '<div class="mut small">No traits</div>';
+function dynModalLoad(m: HTMLElement, id: number) {
+  const loc = owners[id]; const ch = loc?.chain || (itemIdx.get(id) as any)?.chain || COL.deployments[0].chain;
+  const agentHtml = () => agentBadgeHtml(nftAgents.get(id) || null, !!COL.deployments.find(d => d.chain === ch && (d as any).mirror), k => chains[k]?.name || k);
+  const paint = () => { const g = m.querySelector('[data-agent]'); if (g) g.innerHTML = agentHtml(); };
+  if ((COL.deployments as any[]).some(d => d.mirror)) { if (nftAgents.has(id)) paint(); else fetch(`${API}/agent8004/${COL.slug}/${id}`).then(r => (r.ok ? r.json() : null)).then(j => { if (j) { nftAgents.set(id, j); paint(); } }).catch(() => {}); }
+  if (!nftTraits.has(id)) fetch(`${API}/os/${COL.slug}/nft?chain=${encodeURIComponent(ch)}&id=${id}`).then(r => (r.ok ? r.json() : null)).then(j => {
+    const tr = Array.isArray(j?.traits) ? j.traits : []; nftTraits.set(id, tr); const g = m.querySelector('[data-traits]'); if (g) g.innerHTML = dynTraitsHtml(tr);
+  }).catch(() => { const g = m.querySelector('[data-traits]'); if (g) g.innerHTML = '<div class="mut small">Traits unavailable</div>'; });
 }
 function modal(id: number) {
   if (isOrd(id)) { location.href = ordHref(id); return; }
-  const it = items.find(i => i.id === id); if (!it) return;
+  const it = itemById(id); if (!it) return;
   const loc = owners[id]; const l = listMap.get(id);
   const T = traits.traits as Record<string, { value: string; count: number; pct: number }[]>;
   const osLinks = deployedChains.filter(c => chains[c].openseaSlug).map(c => `<a class="osl ${loc?.chain === c ? 'cur' : ''}" href="${osUrl(c, id)}" target="_blank" rel="noopener">${logo(c)} ${chains[c].name}</a>`).join('');
   const m = document.createElement('div'); m.className = 'modal';
-  m.innerHTML = `<div class="mbox"><button class="x mx">✕</button><div class="mimg" style="background:${it.color}"><img src="${thumbUrl(id)}" width="768" height="768" alt="" class="lo"><img src="${thumbUrl(id, 'm')}" width="768" height="768" alt="${esc(nftTitle(it.name, it.id))}" class="hi" onload="this.classList.add('in')" onerror="this.onerror=null;this.src='${gw[0]}${it.image}'"></div><div class="minfo">
+  m.innerHTML = `<div class="mbox"><button class="x mx">✕</button>${DYN ? `<div class="mimg">${dynImg(it, true, 768)}</div>` : `<div class="mimg" style="background:${it.color}"><img src="${thumbUrl(id)}" width="768" height="768" alt="" class="lo"><img src="${thumbUrl(id, 'm')}" width="768" height="768" alt="${esc(nftTitle(it.name, it.id))}" class="hi" onload="this.classList.add('in')" onerror="this.onerror=null;this.src='${gw[0]}${it.image}'"></div>`}<div class="minfo">
     <div class="mcol">${esc(COL.name)}</div><h2>${nftNameHtml(it.name, id)}</h2>${shareBtns(COL.slug, nftTitle(it.name, id), id)}
-    ${mrowHtml(id)}
+    ${mrowHtml(id)}${DYN ? '<div data-agent></div>' : ''}
     ${FW_ON ? `<div class="fwmrow"><a class="obtn sm fwwbtn" href="/w/${id}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg> Wallet</a><span class="fwmval" data-fwm="${id}"><span class="fwbadge">Wallet: …</span></span><span class="mut small">Tokens and NFTs inside this foot, on 5 chains</span></div>` : ''}
     ${IW_ON ? (() => { const k = (loc && (ISLAND_CHAINS as readonly string[]).includes(loc.chain) ? loc.chain : 'base') as FwChain; return `<div class="fwmrow"><a class="obtn sm fwwbtn" href="${islandWalletUrl(id, k)}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg> Wallet</a><span class="fwmval"><span class="fwbadge mono">${iwLiveCached() ? short(islandWallet2(id)) : `${logo(k)} ${short(islandTba(k, id))}`}</span></span><span class="mut small">${iwLiveCached() ? 'Token wallet. One address on Base, Ethereum, ApeChain, BNB and Robinhood.' : 'Token wallet (ERC-6551). Each chain has its own address.'}</span></div>`; })() : ''}
     <div class="pricebox"><div class="mut">Current price</div><div class="big">${l ? `${logo(l.chain)} ${fmt(l.price)} ${esc(l.currency)}${usd(l)}${srcBadge(l)}` : listsReady ? '-' : '…'}</div>${l ? `<div>${eq(l)}</div>` : ''}${!summary?.listingsAvailable ? '<div class="need">Listings need an OpenSea API key</div>' : ''}${buyBtn(id, 'big')}${l && !sellBtn(id, '') ? `<button class="obtn sm addcart" data-cart="${id}">+ Add to cart</button>` : ''}<div class="osls">${osLinks}</div></div>
-    <div class="gh">Traits</div><div class="tgrid">${it.attrs.map(([t, v]) => { const x = T[t]?.find(e => e.value === v); return `<div class="trait"><span>${esc(t)}</span><b>${esc(v)}</b><em>${x ? x.pct + '% have this' : ''}</em></div>`; }).join('')}</div>
+    <div class="gh">Traits</div><div class="tgrid" ${DYN ? 'data-traits' : ''}>${DYN ? dynTraitsHtml(nftTraits.get(id)) : ''}${it.attrs.map(([t, v]) => { const x = T[t]?.find(e => e.value === v); return `<div class="trait"><span>${esc(t)}</span><b>${esc(v)}</b><em>${x ? x.pct + '% have this' : ''}</em></div>`; }).join('')}</div>
   </div></div>`;
   m.addEventListener('click', e => { if ((e.target as HTMLElement).closest('a.ulink')) { e.stopPropagation(); return; } const ac = (e.target as HTMLElement).closest('[data-cart]') as HTMLElement; if (ac) { const ci = cartItems().find(x => x.id === +ac.dataset.cart!); if (ci) import('./gx').then(g => { g.addToCart([ci]); ac.textContent = '✓ In cart'; }); return; } const bb = (e.target as HTMLElement).closest('[data-buy]') as HTMLElement; if (bb) { m.remove(); doBuy(+bb.dataset.buy!); return; } const ab = (e.target as HTMLElement).closest('[data-accept]') as HTMLElement; if (ab) { m.remove(); doAccept(+ab.dataset.accept!); return; } const sb = (e.target as HTMLElement).closest('[data-sell],[data-cancel]') as HTMLElement; if (sb) { m.remove(); sb.dataset.sell ? doSell(+sb.dataset.sell) : doCancel(+sb.dataset.cancel!); return; } if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) m.remove(); });
   document.body.appendChild(m);
+  if (DYN) dynModalLoad(m, id);
   if (FW_ON) import('./footkit').then(async k => { fwkit = k; const r = await k.walletUsd([id]).catch(() => null); const v = r ? r.get(id) ?? null : null; fwv.set(id, v); const el = m.querySelector(`[data-fwm="${id}"]`); if (el) el.innerHTML = k.walletBadge(id, v, true).replace('Wallet: -', 'Wallet: unavailable'); });
 }
 
@@ -570,7 +697,7 @@ app.addEventListener('click', e => {
   if (t.closest('[data-btcsoon]')) { soonOn = !soonOn; if (soonOn) st.chains.clear(); render(); return; }
   const chip = t.closest('[data-chain]') as HTMLElement; if (chip) { soonOn = false; const c = chip.dataset.chain!;
     // Chips are single-select (one chain, or All); multi-chain picks stay in the sidebar checkboxes. A union of BNB + Bitcoin read as a leak on mobile.
-    const only = st.chains.size === 1 && st.chains.has(c); st.chains.clear(); if (c && !only) st.chains.add(c); render(); return; }
+    const only = st.chains.size === 1 && st.chains.has(c); st.chains.clear(); if (c && !only) st.chains.add(c); render(); dynFill(); return; }
   const bb = t.closest('[data-buy]') as HTMLElement; if (bb) { e.stopPropagation(); doBuy(+bb.dataset.buy!); return; }
   const ab = t.closest('[data-accept]') as HTMLElement; if (ab) { e.stopPropagation(); doAccept(+ab.dataset.accept!); return; }
   const co = t.closest('[data-canceloffer]') as HTMLElement; if (co) { e.stopPropagation(); const [ck, oid] = (co.dataset.canceloffer || '').split(':'); const off = offerData.offers.find(o => o.chain === ck && o.id === oid); if (off) openCancel(off, () => { loadOfferData().then(() => render()); }); return; }
@@ -579,13 +706,13 @@ app.addEventListener('click', e => {
   const act = t.closest('[data-act]') as HTMLElement;
   const ca = (e.target as HTMLElement).closest('[data-cancelall]') as HTMLElement | null;
   if (ca) { const k = ca.dataset.cancelall!; import('./sell').then(m => m.cancelAllNative(k, myNative()[k] || 0, () => { const me = wallet.address?.toLowerCase(); [...listMap].forEach(([id, l]) => { if (l.source === 'multisea' && l.chain === k && l.seller?.toLowerCase() === me) listMap.delete(id); }); render(); })); return; }
-  if (act?.dataset.act === 'edit') { openEdit({ slug: COL.slug, name: COL.name, description: ovr.description || COL.description, ...ovr }, c => { ovr = c; render(); }); return; }
+  if (act?.dataset.act === 'edit') { openEdit({ slug: COL.slug, name: COL.name, description: ovr.description || COL.description, ...ovr }, c => { ovr = DYN ? { ...ovr, ...c } : c; render(); }); return; }
   if (act?.dataset.act === 'makeoffer') { openMakeOffer({ slug: COL.slug, name: COL.name, deployments: COL.deployments }, () => { loadOfferData().then(() => render()); }); return; }
   if (act?.dataset.act === 'rsvtoggle') { rsOpen = !rsOpen; render(); return; }
   if (act?.dataset.act === 'vclaim') { if (vview) runVaultClaim(vview, act.dataset.chain!, render); return; }
   if (act?.dataset.act === 'founder') { openFounder({ name: COL.name, slug: COL.slug, deployments: COL.deployments, creator: ovr.creator, supply: COL.supply }); return; }
   if (act?.dataset.act === 'sweep') { import('./cart').then(c => c.openSweep(cartItems(), COL.name)); return; }
-  if (act) { const a = act.dataset.act; if (a === 'more') st.limit += 60; if (a === 'toggle-side') st.sidebar = !st.sidebar; if (a === 'close-side') st.sidebar = false; if (a === 'clear') st.traits.clear(); render(); return; }
+  if (act) { const a = act.dataset.act; if (a === 'more') { st.limit += 60; dynFill(); } if (a === 'toggle-side') st.sidebar = !st.sidebar; if (a === 'close-side') st.sidebar = false; if (a === 'clear') st.traits.clear(); render(); return; }
   const rm = t.closest('[data-rm-trait]') as HTMLElement; if (rm) { st.traits.get(rm.dataset.rmTrait!)?.delete(rm.dataset.v!); render(); return; }
   if (t.closest('.fwbadge')) return;
   if (t.closest('.ordc')) return; // Ordinals cards are links to the inscription detail (BTC wallet Buy/List)
@@ -598,9 +725,9 @@ app.addEventListener('change', e => {
   else if (t.dataset.chainCb) { const c = t.dataset.chainCb; t.checked ? st.chains.add(c) : st.chains.delete(c); }
   else if (t.dataset.trait) { const k = t.dataset.trait; if (!st.traits.has(k)) st.traits.set(k, new Set()); t.checked ? st.traits.get(k)!.add(t.value) : st.traits.get(k)!.delete(t.value); }
   else return;
-  st.limit = 60; render();
+  st.limit = 60; render(); dynFill();
 });
-let qt: any; app.addEventListener('input', e => { const t = e.target as HTMLInputElement; if (!t.classList.contains('search')) return; clearTimeout(qt); qt = setTimeout(() => { st.q = t.value.trim().toLowerCase(); render(); const s = $('.search') as HTMLInputElement; s.focus(); s.setSelectionRange(s.value.length, s.value.length); }, 250); });
+let qt: any; app.addEventListener('input', e => { const t = e.target as HTMLInputElement; if (!t.classList.contains('search')) return; clearTimeout(qt); qt = setTimeout(() => { st.q = t.value.trim().toLowerCase(); dynFindId(); render(); const s = $('.search') as HTMLInputElement; s.focus(); s.setSelectionRange(s.value.length, s.value.length); }, 250); });
 bindNav(() => { if (st.status === 'mine') st.status = 'all'; });
 async function refreshEditable() {
   editable = false; founder = false;
@@ -611,15 +738,15 @@ async function refreshEditable() {
   await Promise.all(jobs);
   render();
 }
-onWallet(() => { if (!wallet.address && st.status === 'mine') st.status = 'all'; refreshEditable(); });
+onWallet(() => { if (!wallet.address && st.status === 'mine') st.status = 'all'; dynSync(); refreshEditable(); });
 // Listings already started above (not gated on /health). Other API data still loads after the health probe; retry when the API comes back.
 const listingsReady = loadLiveListings();
-const apiLoad = async () => { try { const j = await (await fetch(`${API}/collections/${COL.slug}`)).json(); ovr = j.collection || {}; render(); if (ovr.ordinals) loadOrdinals(); } catch {} refreshEditable(); };
+const apiLoad = async () => { try { const j = await (await fetch(`${API}/collections/${COL.slug}`)).json(); ovr = j.collection || {}; render(); dynPersist(); if (ovr.ordinals) loadOrdinals(); } catch {} refreshEditable(); };
 checkApi().then(apiLoad); onApiUp(() => { loadLiveListings().then(render); apiLoad(); });
 await Promise.race([listingsReady, new Promise<void>(r => setTimeout(r, 200))]);
 render();
 listingsReady.then(() => render());
-loadLiveOwners(); loadHolderMap(); loadSolana();
+loadLiveOwners(); loadHolderMap(); loadSolana(); if (DYN) dynBoot();
 async function loadOfferData() {
   if (!anyOffersLive(COL.deployments)) return;
   const [d, r] = await Promise.all([loadOffers(COL.slug), usdRates().catch(() => null)]);

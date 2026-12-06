@@ -47,5 +47,5 @@ else if (/^\/w\/multi-islands\/\d{1,3}$/.test(path)) import('./islandkit').then(
 else if (path === '/deploy-island-wallets') import('./islandwalletdeploy');
 else if (path === '/quests' || /^\/u\/0x[0-9a-fA-F]{40}$/.test(path)) import('./quests');
 else if (m && CFG.collections.some(c => c.slug === m[1])) import('./collection');
-else if (m) import('./dyn');
+else if (m) import('./collection');
 else import('./home').then(h => h.notFound?.());
