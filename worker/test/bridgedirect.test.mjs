@@ -279,3 +279,74 @@ test('factoryV4: stays on V3 until recorded; once recorded, prepay + mirrors + w
     assert.equal(lc(job.fac.robinhood), lc(nativeExpect));
   }
 });
+
+// ---------------- factoryV5 + Solana bridge mirrors ----------------
+test('factoryV5 + Solana: V5 mirrors carry the cid, Solana routes 2-of-2 => published with col.solana; a 1/1 Solana route is HELD', async () => {
+  const { solKey } = await import('../src/solanadrop.js'); const { findPda } = await import('../src/solswitch.js'); const { SOL_DEFAULTS, solRouteAccounts } = await import('../src/soldvn.js');
+  const V5 = { robinhood: addr(0xf51), ethereum: addr(0xf52), base: addr(0xf53) }, GW = addr(0x6a7e), CID = '0x' + 'c1'.repeat(32);
+  const store = '3QrDPzgECtVhH3Lh8BPhgUXceLoZUakbVLkAeJ8nEMUY';
+  const cfg5 = { ...bcfg, solanaMirrors: { enabled: true, eid: 30168, store }, chains: Object.fromEntries(Object.entries(bcfg.chains).map(([k, v]) => [k, { ...v, factoryV5: V5[k] }])) };
+  const uln = req => { const b = new Uint8Array(8 + 1 + 8 + 3 + 4 + 32 * req.length + 4); let o = 20; b[17] = req.length; new DataView(b.buffer).setUint32(o, req.length, true); o += 4; for (const k of req) { b.set(solKey(k), o); o += 32; } return b; };
+  const lib = () => { const b = new Uint8Array(41); b.set(solKey(findPda([new TextEncoder().encode('MessageLib')], SOL_DEFAULTS.uln)), 8); return b; };
+  const D = SOL_DEFAULTS.dvns; let bad = new Set(); const asked = [];
+  const solAccounts = async keys => { asked.push(...keys); const eid = [30416, 30101, 30184].find(e => solRouteAccounts(SOL_DEFAULTS, store, e)[0] === keys[0]);
+    return keys.map((_, i) => ({ owner: 'x', data: i < 4 ? uln(bad.has(eid) && i === 0 ? [D.labs] : [D.labs, D.horizen]) : lib() })); };
+  const W = world(); W.bal.ethereum = W.bal.base = 5n * ETH;
+  const base = W.mk; W.mk = (c, k, key) => { const m = base(c, k, key); const rc = m.pub.readContract;
+    m.pub.readContract = async q => (q.functionName === 'cid' ? CID : q.functionName === 'solanaGateway' ? GW : rc(q)); return m; };
+  const K = mkKV(); const published = []; const ba = makeBridgeAuto({ fetchImpl: async () => ({ json: async () => cfg5 }), clients: W.mk, onPublish: async (e, job, col) => published.push(col), solAccounts });
+  const env = { COLLECTIONS: K, BRIDGE_OPERATOR_PK: W.pk };
+  const nft = addr(0xdd97), escrow = addr(0xe5c), eids = [CH.robinhood.eid, CH.ethereum.eid, CH.base.eid, 30168];
+  W.escrowOf['robinhood:' + lc(nft)] = escrow; const hash = '0x' + 'ce'.repeat(32);
+  W.receipts[hash] = { status: 'success', blockNumber: 100n, logs: [{ ...listedLog('robinhood', { id: 1n, nft, owner: addr(0x76ad), escrow, eids }), address: V5.robinhood }] };
+  bad = new Set([30101]); // Solana <-> Ethereum still 1/1 on the Solana side
+  const st = await ba.enqueueDirect(env, { chain: 'robinhood', tx: hash });
+  await runAll(ba, env);
+  let job = await K.get('bjob:' + st.slug, 'json');
+  assert.equal(job.step, 'solcheck', job.err); assert.equal(job.holdKind, 'dvn'); assert.match(job.hold, /Solana DVN check failed: Solana→ethereum send: 1 required DVN/);
+  assert.equal(published.length, 0);
+  const dm = W.sent.filter(s => s.fn === 'deployMirror'); assert.equal(dm.length, 2);
+  for (const s of dm) { assert.equal(s.args[1], CID); assert.equal(lc(s.address), lc(V5[s.chain])); }
+  bad = new Set(); await ba.retry(env, st.slug); await runAll(ba, env);
+  job = await K.get('bjob:' + st.slug, 'json'); assert.equal(job.step, 'done', job.hold || job.err);
+  assert.deepEqual(published[0].solana.chains.sort(), ['base', 'ethereum', 'robinhood']); assert.equal(published[0].solana.cid, CID); assert.equal(published[0].solana.gateways.base, GW);
+  // EVM gateway side 1/1 also holds
+  const W2 = world(); W2.bal.ethereum = W2.bal.base = 5n * ETH; const b2 = W2.mk; W2.mk = (c, k, key) => { const m = b2(c, k, key); const rc = m.pub.readContract; m.pub.readContract = async q => (q.functionName === 'cid' ? CID : q.functionName === 'solanaGateway' ? GW : rc(q)); return m; };
+  W2.oneOne.add(lc(GW)); const K2 = mkKV(); const ba2 = makeBridgeAuto({ fetchImpl: async () => ({ json: async () => cfg5 }), clients: W2.mk, solAccounts });
+  const env2 = { COLLECTIONS: K2, BRIDGE_OPERATOR_PK: W2.pk }; W2.escrowOf['robinhood:' + lc(nft)] = escrow; W2.receipts[hash] = W.receipts[hash];
+  const st2 = await ba2.enqueueDirect(env2, { chain: 'robinhood', tx: hash }); await runAll(ba2, env2);
+  const j2 = await K2.get('bjob:' + st2.slug, 'json'); assert.equal(j2.step, 'solcheck'); assert.match(j2.hold, /→Solana send: 1 required DVN/);
+});
+
+test('factoryV5 recorded but solanaMirrors off: a Solana listing is held, not published', async () => {
+  const V5 = { robinhood: addr(0xf51), ethereum: addr(0xf52), base: addr(0xf53) };
+  const cfg5 = { ...bcfg, solanaMirrors: { enabled: false, eid: 30168 }, chains: Object.fromEntries(Object.entries(bcfg.chains).map(([k, v]) => [k, { ...v, factoryV5: V5[k] }])) };
+  const W = world(); W.bal.ethereum = W.bal.base = 5n * ETH; const b = W.mk; W.mk = (c, k, key) => { const m = b(c, k, key); const rc = m.pub.readContract; m.pub.readContract = async q => (q.functionName === 'cid' ? '0x' + '11'.repeat(32) : rc(q)); return m; };
+  const K = mkKV(); const ba = makeBridgeAuto({ fetchImpl: async () => ({ json: async () => cfg5 }), clients: W.mk, solAccounts: async () => { throw new Error('no'); } });
+  const env = { COLLECTIONS: K, BRIDGE_OPERATOR_PK: W.pk }; const nft = addr(0xdd97), escrow = addr(0xe5c); W.escrowOf['robinhood:' + lc(nft)] = escrow;
+  const hash = '0x' + 'cf'.repeat(32); W.receipts[hash] = { status: 'success', blockNumber: 100n, logs: [{ ...listedLog('robinhood', { id: 1n, nft, owner: addr(0x76ad), escrow, eids: [CH.robinhood.eid, CH.base.eid, 30168] }), address: V5.robinhood }] };
+  const st = await ba.enqueueDirect(env, { chain: 'robinhood', tx: hash }); await runAll(ba, env);
+  const job = await K.get('bjob:' + st.slug, 'json'); assert.equal(job.step, 'solcheck'); assert.match(job.hold, /not switched on/); assert.equal(await K.get('bcol:' + st.slug), null);
+});
+
+test('soldvn: Solana ULN decode + default merge + MessageLib check', async () => {
+  const { decodeSolUln, effectiveSolUln, solSideProblems, SOL_DEFAULTS } = await import('../src/soldvn.js');
+  assert.equal(decodeSolUln(null), null);
+  assert.deepEqual(effectiveSolUln({ requiredDVNCount: 0, requiredDVNs: [] }, { requiredDVNCount: 2, requiredDVNs: ['a', 'b'] }), { requiredDVNCount: 2, requiredDVNs: ['a', 'b'] });
+  assert.deepEqual(effectiveSolUln({ requiredDVNCount: 255, requiredDVNs: [] }, null), { requiredDVNCount: 0, requiredDVNs: [] });
+  const p = solSideProblems(SOL_DEFAULTS, 30101, 'ethereum', [null, null, null, null, null, null, null, null]);
+  assert.ok(p.some(x => /does not use ULN302/.test(x)) && p.some(x => /needs 2\+|no config/i.test(x)), JSON.stringify(p));
+});
+
+test('solmirrormeta: serves token JSON only for MultiSea bridge collections; data: and ipfs URIs', async () => {
+  const { makeSolMirrorMeta } = await import('../src/solmirrormeta.js');
+  const nft = addr(0xdd97); const K = mkKV(); await K.put('bnft:robinhood:' + lc(nft), 'claymons');
+  const uri = id => (id === 2n ? 'ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG/2.json' : 'data:application/json;base64,' + btoa(JSON.stringify({ name: 'X #' + id, image: 'ipfs://QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG/1.png' })));
+  const h = makeSolMirrorMeta({ chains: { robinhood: { rpc: 'x' } }, clientFor: () => ({ readContract: async ({ functionName: f, args }) => (f === 'name' ? 'Claymons' : uri(args[0])) }),
+    fetchImpl: async u => ({ ok: true, json: async () => ({ name: 'from ipfs', u }) }) });
+  const get = async p => { const r = await h({ method: 'GET' }, { COLLECTIONS: K }, new URL('https://api.multisea.io' + p)); return [r.status, await r.json()]; };
+  let [st, j] = await get(`/sol/mirror/robinhood/${nft}/1`); assert.equal(st, 200); assert.equal(j.name, 'X #1'); assert.match(j.image, /^https:\/\/api\.multisea\.io\/img\/ipfs\//);
+  [st, j] = await get(`/sol/mirror/robinhood/${nft}/2`); assert.equal(st, 200); assert.equal(j.name, 'from ipfs');
+  [st, j] = await get(`/sol/mirror/robinhood/${nft}/collection.json`); assert.equal(st, 200); assert.equal(j.name, 'Claymons'); assert.ok(j.image);
+  [st] = await get(`/sol/mirror/robinhood/${addr(0x1234)}/1`); assert.equal(st, 404);
+});

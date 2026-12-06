@@ -19,6 +19,14 @@
 //! - Move in: a per-chain MultiSeaSolanaMover moves the holder's token into the chain's existing V1 escrow, checks the
 //!   escrow owns it and sends MOVE. The Store accepts MOVE (only MOVE, only for existing collections) from the mover.
 //! - Move out: the usual move_out sends MOVE to the existing V1 escrow (the chain's peer), which releases its copy.
+//!
+//! Bridge mirrors (collections listed on MultiSeaFactoryV5 with Solana as one of their chains):
+//! - register_mirror: the creator (any Solana wallet, pays the rent) creates the Solana collection for the listing's
+//!   collection id cid = keccak256(abi.encode(uint32 nativeEid, address nft, address lister)), authorized by the lister's EVM
+//!   signature (EIP-191) over the parameters, the Solana payer and the cid. No ids are created up front.
+//! - Every EVM chain has one MultiSeaSolanaGateway (the Gateway account per eid holds its address). MOVE from the gateway
+//!   releases the asset if it is locked in the Store, else creates it for the recipient (the bridger paid the rent).
+//! - Move out locks the asset in the Store (never burned) and sends MOVE (b = 1: the asset exists here) to the gateway.
 
 use solana_program::{
     account_info::AccountInfo,
@@ -128,6 +136,8 @@ const I_LZ_RECEIVE_TYPES_V2: u64 = 0xa49fdf8a8ec89d6d;
 const I_REGISTER_EXISTING: u64 = 0x0564f7096e3d0502;
 const I_EXISTING_COPIES: u64 = 0x610ee8f4fb6fc628;
 const I_SET_COLLECTION_URI: u64 = 0x94d6b48cbea17073;
+const I_SET_GATEWAY: u64 = 0x2dea738da9b8cee4;
+const I_REGISTER_MIRROR: u64 = 0xdc7276aa90828816;
 // LayerZero endpoint instructions
 const EP_REGISTER_OAPP: [u8; 8] = [129, 89, 71, 68, 11, 82, 210, 125];
 const EP_SEND: [u8; 8] = [102, 251, 20, 187, 65, 75, 12, 69];
@@ -184,6 +194,15 @@ pub const D_LEN: usize = 1184;
 const F_PAUSED: u8 = 1;
 const F_REVEALED: u8 = 2;
 const F_EXISTING: u8 = 4;
+const F_MIRROR: u8 = 8; // bridge mirror: MOVE only, only from the chain's gateway
+const F_NOJSON: u8 = 16; // token uri = base_uri + id (no ".json")
+// Gateway ["Gateway", store, eid be]: the chain's MultiSeaSolanaGateway (bridge mirrors)
+const T_GW: u8 = 5;
+const G_EID: usize = 4;
+const G_ADDR: usize = 8;
+pub const G_LEN: usize = 40;
+/// EVM lzReceive gas for a mirror MOVE (gateway -> escrow -> release or materialise; measured 277k with everything cold).
+pub const MIRROR_GAS: u64 = 400_000;
 // Request ["Req", cid, rid le]
 const T_REQ: u8 = 4;
 const Q_STATUS: usize = 2;
@@ -383,6 +402,8 @@ pub fn process(pid: &Pubkey, a: &[AccountInfo], data: &[u8]) -> R {
         }
         I_CREATE_DROP => create_drop(pid, a, data, &mut r),
         I_REGISTER_EXISTING => register_existing(pid, a, &mut r),
+        I_SET_GATEWAY => set_gateway(pid, a, &mut r),
+        I_REGISTER_MIRROR => register_mirror(pid, a, data, &mut r),
         I_EXISTING_COPIES => existing_copies(pid, a, &mut r),
         I_MINT => mint(pid, a, &mut r),
         I_CLAIM_REFUND => claim_refund(pid, a, &mut r),
@@ -478,6 +499,33 @@ fn set_peer(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R {
     }
     put(peer(&a[2], pid, eid)?, P_ADDR, &addr);
     Ok(())
+}
+
+/// admin, store, gateway, system. eid u32, address [32] (the chain's MultiSeaSolanaGateway, left-padded). Creates it if needed.
+fn set_gateway(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R {
+    req!(a.len() >= 4, E_ACCOUNTS);
+    let s = admin_store(a, pid)?;
+    let (eid, addr) = (r.u32(), r.k());
+    let be = eid.to_be_bytes();
+    let (k, b) = find(&[b"Gateway", s.key.as_ref(), &be], pid);
+    req!(*a[2].key == k, E_ACCOUNTS);
+    if a[2].data_is_empty() {
+        create_pda(a, &a[0], &a[2], G_LEN, &[b"Gateway", s.key.as_ref(), &be, &[b]], pid)?;
+        let d = arr::<G_LEN>(&a[2]);
+        d[0] = T_GW;
+        d[1] = b;
+        put32(d, G_EID, eid);
+    }
+    put(ours::<G_LEN>(&a[2], pid, T_GW)?, G_ADDR, &addr);
+    Ok(())
+}
+
+/// The gateway address for `eid` (zero if unset).
+#[inline(never)]
+fn gateway_of(a: &AccountInfo, pid: &Pubkey, eid: u32) -> R<[u8; 32]> {
+    let d = ours::<G_LEN>(a, pid, T_GW)?;
+    req!(g32(d, G_EID) == eid, E_ACCOUNTS);
+    Ok(k32(d, G_ADDR))
 }
 
 // ---------------------------------------------------------------------- drops
@@ -606,6 +654,50 @@ fn register_existing(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R {
     let max_supply = r.u32();
     let eids = read_eids(r, s.eid)?;
     new_drop(pid, a, &s, &cid, &DropIn { name, collection_uri, base_uri, pre_uri: &[], payout, royalty, max_supply, hub: 0, eids, phases: &[], owner: s.admin, flags: F_EXISTING })
+}
+
+/// A bridge mirror's Solana side (MultiSeaFactoryV5 listing with Solana among its chains). The payer creates it and pays
+/// the rent; the EVM lister authorizes it with an EIP-191 signature over
+/// keccak("MultiSeaSolanaMirror" | programId | payer | keccak(borsh(params)) | cid), where cid = keccak256(abi.encode(
+/// uint32 native_eid, address nft, address lister)) is the listing's collection id on every chain. The Store admin may
+/// register without a signature (rec = 255), e.g. for a contract lister that cannot sign.
+/// Accounts: payer, store, drop, collection, core, system.
+/// Data: params { native_eid u32, nft [20], lister [20], name, collection_uri, base_uri, json u8, payout [32], royalty u16,
+/// eids Vec<u32> }, sig [64], rec u8.
+fn register_mirror(pid: &Pubkey, a: &[AccountInfo], data: &[u8], r: &mut Rd) -> R {
+    req!(a.len() >= 6, E_ACCOUNTS);
+    signer(&a[0])?;
+    let s = store(&a[1], pid)?;
+    let p0 = r.o;
+    let native = r.u32();
+    let nft = r.take(20);
+    let lister = r.take(20);
+    let name = r.s();
+    let collection_uri = r.s();
+    let base_uri = r.s();
+    let json = r.u8();
+    let payout = r.k();
+    let royalty = r.u16();
+    let eids = read_eids(r, s.eid)?;
+    let params = &data[p0..r.o];
+    let sig = r.take(64);
+    let rec = r.u8();
+    let mut enc = [0u8; 96];
+    enc[28..32].copy_from_slice(&native.to_be_bytes());
+    enc[44..64].copy_from_slice(nft);
+    enc[76..96].copy_from_slice(lister);
+    let cid = keccak::hash(&enc).0;
+    if rec == 255 {
+        req!(*a[0].key == s.admin, E_UNAUTHORIZED);
+    } else {
+        let inner = keccak::hashv(&[b"MultiSeaSolanaMirror", pid.as_ref(), a[0].key.as_ref(), &keccak::hash(params).0, &cid]).0;
+        let digest = keccak::hashv(&[b"\x19Ethereum Signed Message:\n32", &inner]).0;
+        let pubk = secp256k1_recover(&digest, rec, sig).map_err(|_| E_SIGNATURE as u64)?;
+        req!(keccak::hash(&pubk.0).0[12..] == *lister, E_SIGNATURE);
+    }
+    req!(native != s.eid && (0..eids.len() / 4).any(|i| g32(eids, 4 * i) == native) && !base_uri.is_empty(), E_PARAMS);
+    let flags = F_MIRROR | if json == 0 { F_NOJSON } else { 0 };
+    new_drop(pid, a, &s, &cid, &DropIn { name, collection_uri, base_uri, pre_uri: &[], payout, royalty, max_supply: u32::MAX, hub: native, eids, phases: &[], owner: *a[0].key, flags })
 }
 
 /// Admin: create ids [start, start+qty) of an existing collection as locked copies (owned by the Store), skipping ids
@@ -737,14 +829,18 @@ fn move_out(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R {
     };
     req!(*a[4].key == asset_pda(&cid, id, pid).0, E_PARAMS);
     req!(asset_owner(&a[4])? == *a[0].key, E_NOT_MOVABLE);
-    // existing collections go back through the chain's existing V1 escrow
-    let pd = peer(&a[3], pid, dst)?;
-    let dst_addr = k32(pd, if d[D_FLAGS] & F_EXISTING != 0 { P_LEGACY } else { P_ADDR });
+    // existing collections go back through the chain's existing V1 escrow; bridge mirrors through the chain's gateway
+    // (account 3 is then the Gateway account)
+    let mirror = d[D_FLAGS] & F_MIRROR != 0;
+    let dst_addr = if mirror { gateway_of(&a[3], pid, dst)? } else {
+        let pd = peer(&a[3], pid, dst)?;
+        k32(pd, if d[D_FLAGS] & F_EXISTING != 0 { P_LEGACY } else { P_ADDR })
+    };
     req!(dst_addr != [0u8; 32], E_ACCOUNTS);
     core_transfer(a, &a[4], &a[5], &a[0], &a[0], &a[1], None)?;
     if s.move_fee > 0 { transfer(a, &a[0], &a[6], s.move_fee)?; }
-    let msg = encode_msg(MOVE, &cid, id as u64, 0, 0, &to);
-    let opts = lz_option(s.gas[2], 0);
+    let msg = encode_msg(MOVE, &cid, id as u64, mirror as u64, 0, &to);
+    let opts = lz_option(if mirror { MIRROR_GAS } else { s.gas[2] }, 0);
     send_lz(&s, dst, &dst_addr, &msg, &opts, native_fee, &a[9..])
 }
 
@@ -889,6 +985,7 @@ fn uri_of(d: &[u8], id: u32, out: &mut [u8; MAX_URI + 16]) -> usize {
         let n = d[D_BASE_LEN] as usize;
         out[..n].copy_from_slice(&d[D_BASE..D_BASE + n]);
         let n = n + write_u32(&mut out[n..], id);
+        if d[D_FLAGS] & F_NOJSON != 0 { return n; }
         out[n..n + 5].copy_from_slice(b".json");
         n + 5
     } else {
@@ -957,7 +1054,7 @@ fn lz_params<'a>(r: &mut Rd<'a>) -> R<Lz<'a>> {
 
 /// Accounts the executor must pass to lz_receive for this message (returned as Vec<LzAccount>):
 /// 0 payer | 1 store | 2 peer | 3 drop | 4 collection | 5 core | 6 system | 7..15 endpoint clear | then
-/// CONFIRM: request, minter, assets[qty] · REJECT: request · COPY: assets[qty] · MOVE: recipient, asset
+/// CONFIRM: request, minter, assets[qty] · REJECT: request · COPY: assets[qty] · MOVE: recipient, asset, gateway
 fn receive_accounts(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R<Vec<u8>> {
     let s = store(&a[0], pid)?;
     let p = lz_params(r)?;
@@ -994,7 +1091,7 @@ fn receive_accounts(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R<Vec<u8>> {
         }
         REJECT => add(&req_pda(m.a), false, true),
         COPY => { for k in 0..m.b.min(SOL_MAX_QTY as u64) { add(&asset(m.a + k), false, true); } }
-        MOVE => { add(&Pubkey::new_from_array(m.to), false, false); add(&asset(m.a), false, true); }
+        MOVE => { add(&Pubkey::new_from_array(m.to), false, false); add(&asset(m.a), false, true); add(&find(&[b"Gateway", sk, &be], pid).0, false, false); }
         _ => return Err(E_MESSAGE as u64),
     }
     let n = ((v.len() - 4) / 34) as u32;
@@ -1041,7 +1138,10 @@ fn lz_receive(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R {
     let pd = peer(&a[2], pid, p.src)?;
     let (escrow, mover) = (k32(pd, P_ADDR), k32(pd, P_MOVER));
     let d = drop_acc(&a[3], pid)?;
-    let from_mover = p.sender != escrow;
+    // bridge mirrors: MOVE from the chain's gateway (account 17, the Gateway account, may not exist for other senders)
+    let from_gw = m.kind == MOVE && a.len() >= 18 && p.sender != [0u8; 32]
+        && !a[17].data_is_empty() && gateway_of(&a[17], pid, p.src)? == p.sender;
+    let from_mover = !from_gw && p.sender != escrow;
     req!(!from_mover || (mover != [0u8; 32] && p.sender == mover), E_SENDER);
     // endpoint.clear (accounts 7..15): verifies the payload hash and burns the nonce (no replay)
     let mut w = Wr(Vec::with_capacity(320));
@@ -1052,6 +1152,9 @@ fn lz_receive(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R {
     req!(d[D_CID..D_CID + 32] == m.cid && *a[4].key == pk(d, D_COLLECTION) && has_eid(d, p.src), E_PARAMS);
     // the mover (existing collections) can only release locked copies
     req!(!from_mover || (m.kind == MOVE && d[D_FLAGS] & F_EXISTING != 0), E_SENDER);
+    // a bridge mirror only ever talks to the gateways, and a gateway only ever moves bridge mirrors
+    let mirror = d[D_FLAGS] & F_MIRROR != 0;
+    req!(from_gw == mirror, E_SENDER);
     match m.kind {
         CONFIRM => {
             // a = rid, b = start, c = qty, to = minter
@@ -1098,7 +1201,7 @@ fn lz_receive(pid: &Pubkey, a: &[AccountInfo], r: &mut Rd) -> R {
         MOVE => {
             // a = token id, to = recipient
             let id = m.a as u32;
-            req!(id != 0 && id <= g32(d, D_MAX) && rest.len() == 2 && rest[0].key.as_ref() == m.to, E_PARAMS);
+            req!((id != 0 || mirror) && m.a <= u32::MAX as u64 && id <= g32(d, D_MAX) && rest.len() >= 2 && rest[0].key.as_ref() == m.to, E_PARAMS);
             let asset = &rest[1];
             if asset.data_is_empty() {
                 c.create(pid, d, id, asset, &rest[0])?; // COPY not landed yet: create straight to the recipient

@@ -13,4 +13,4 @@ solana-test-validator --reset --quiet --ledger /tmp/msea-ledger \
   --bpf-program Abu55rcZKUwUvuMDbpNrHy28RF9A8PBasZa5BGGNWiA7 ../target/deploy/multisea_omni.so >/tmp/msea-validator.log 2>&1 &
 for i in $(seq 1 60); do solana -u localhost cluster-version >/dev/null 2>&1 && break; sleep 1; done
 sleep 3
-[ "${NO_RUN:-}" = 1 ] || npx tsx e2e.ts
+[ "${NO_RUN:-}" = 1 ] || npx tsx ${E2E:-e2e.ts}

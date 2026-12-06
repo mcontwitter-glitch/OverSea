@@ -10,6 +10,7 @@ import { createPublicClient, createWalletClient, http, fallback, parseAbi, parse
 import { privateKeyToAccount } from 'viem/accounts';
 import { kput } from './kvput.js';
 import { checkMesh, checkRoute } from './dvncheck.js';
+import { checkSolanaRoutes, solAccountsVia, SOL_DEFAULTS } from './soldvn.js';
 
 const FAC = parseAbi([
   'error OneWayCollection()',
@@ -18,6 +19,8 @@ const FAC = parseAbi([
   'function escrowOf(address) view returns (address)',
   'function listPrepaid(bytes32 dropId, address nft) returns (uint256, address)',
   'function deployMirror(uint256 listingId, string name, string symbol, string baseURI, uint256 firstId, uint256 supply) returns (address, address)',
+  'function deployMirror(uint256 listingId, bytes32 cid, string name, string symbol, string baseURI, uint256 firstId, uint256 supply) returns (address, address)',
+  'function solanaGateway() view returns (address)',
   'function wire(address escrow, uint32[] eids, bytes32[] peers)',
   'event Listed(uint256 indexed id, address indexed nft, address indexed owner, address escrow, uint32[] eids, uint256 fee)',
   'event MirrorDeployed(uint256 indexed listingId, address mirror, address escrow)',
@@ -39,20 +42,26 @@ const MAX_TX_PER_RUN = 8, MAX_TRIES = 6;
 // collections (Claymons, Winnie, any prior V3 listing) still resolve. A job pins the factory it used per chain (job.fac), so a config
 // switch mid-job never sends a step to a factory that does not own that escrow.
 const ZERO_ADDR = '0x' + '0'.repeat(40);
-const currentFactory = ch => (ch?.factoryV4 && lc(ch.factoryV4) !== ZERO_ADDR ? ch.factoryV4 : ch?.factory);
+// factoryV5 (Solana bridge mirrors: escrows with a Solana gateway + collection id) wins once recorded; null keeps V4/V3.
+const set = a => !!a && lc(a) !== ZERO_ADDR;
+const currentFactory = ch => (set(ch?.factoryV5) ? ch.factoryV5 : set(ch?.factoryV4) ? ch.factoryV4 : ch?.factory);
+const isV5 = (ch, f) => set(ch?.factoryV5) && lc(f) === lc(ch.factoryV5);
+const ESC3 = parseAbi(['function cid() view returns (bytes32)']);
 const factoriesOf = ch => {
   const out = [], seen = new Set();
-  for (const a of [ch.factoryV4, ch.factory, ...(ch.priorFactories || [])]) {
+  for (const a of [ch.factoryV5, ch.factoryV4, ch.factory, ...(ch.priorFactories || [])]) {
     const x = lc(a); if (!x || x === '0x' + '0'.repeat(40) || seen.has(x)) continue;
     seen.add(x); out.push(a);
   }
   return out;
 };
 
-export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fetchImpl = fetch, clients, rpcsFor, onPublish, now = () => Date.now() } = {}) {
+export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fetchImpl = fetch, clients, rpcsFor, onPublish, now = () => Date.now(), solAccounts } = {}) {
   let cfgP = null;
   const cfg = () => (cfgP ??= fetchImpl(cfgUrl, { cf: { cacheTtl: 300 } }).then(r => r.json()).catch(e => { cfgP = null; throw e; }));
   const keyByEid = (c, eid) => Object.keys(c.chains).find(k => c.chains[k].eid === Number(eid));
+  const solEid = c => (c.solanaMirrors ? Number(c.solanaMirrors.eid || SOL_DEFAULTS.eid) : 0);
+  const solCidOf = async (c, job, read) => read(job.native, { address: job.escrows[job.native], abi: ESC3, functionName: 'cid' });
   const mk = clients || ((c, k, pk) => {
     const ch = c.chains[k];
     const chain = defineChain({ id: ch.chainId, name: ch.name, nativeCurrency: { name: ch.native, symbol: ch.native, decimals: 18 }, rpcUrls: { default: { http: [ch.rpc] } } });
@@ -141,7 +150,10 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
     if (job.step === 'mirrors') {
       for (const k of keys()) { if (job.escrows[k]) continue;
         if (job.pending?.tag !== 'mirror:' + k) { const opb = await mk(c, k).pub.getBalance({ address: privateKeyToAccount(pk).address }), need = await setupWei(k); if (opb < need) throw Object.assign(new Error(`waiting for gas on ${c.chains[k].name}: operator has ${formatEther(opb)}, needs ~${formatEther(need)} ${c.chains[k].native} (LayerZero gas drop in flight, or top up)`), { wait: true }); }
-        const r = await tx(k, 'mirror:' + k, { functionName: 'deployMirror', args: [BigInt(job.listingId), job.name, job.symbol, job.baseURI, BigInt(job.firstId ?? 1), BigInt(job.supply)] });
+        // V5 mirrors carry the listing's collection id (the native V3 escrow's cid) so that chain's Solana gateway can find them.
+        const v5 = isV5(c.chains[k], facOf(k));
+        if (v5 && !job.solCid) job.solCid = await solCidOf(c, job, read);
+        const r = await tx(k, 'mirror:' + k, { functionName: 'deployMirror', args: v5 ? [BigInt(job.listingId), job.solCid, job.name, job.symbol, job.baseURI, BigInt(job.firstId ?? 1), BigInt(job.supply)] : [BigInt(job.listingId), job.name, job.symbol, job.baseURI, BigInt(job.firstId ?? 1), BigInt(job.supply)] });
         const ev = parseEventLogs({ abi: FAC, logs: r.logs, eventName: 'MirrorDeployed' })[0].args;
         job.mirrors[k] = lc(ev.mirror); job.escrows[k] = lc(ev.escrow); job.fromBlock[k] = Number(r.blockNumber); await save(); }
       job.step = 'wire'; await save();
@@ -157,10 +169,24 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
     if (job.step === 'dvncheck') {
       const probs = await checkMesh(c, read, keys(), job.escrows);
       if (probs.length) { await holdDvn('DVN check failed after wiring', probs); return job; }
-      job.holdKind = undefined; job.dvnCheckedAt = new Date(now()).toISOString(); job.step = 'publish'; await save();
+      job.holdKind = undefined; job.dvnCheckedAt = new Date(now()).toISOString(); job.step = solEid(c) && job.eids.includes(solEid(c)) ? 'solcheck' : 'publish'; await save();
+    }
+    // Listing includes Solana: every V5 chain's gateway <-> Solana Store route must be 2-of-2 (Labs + Horizen) both ways, else HOLD.
+    if (job.step === 'solcheck') {
+      const sm = c.solanaMirrors || {};
+      if (!sm.enabled) { await holdDvn('Solana mirrors are not switched on in bridge.json', ['solanaMirrors.enabled is false']); return job; }
+      const solKeys = keys().filter(k => isV5(c.chains[k], facOf(k)));
+      if (!solKeys.includes(job.native)) { await holdDvn('Solana listing not on a V5 factory', [`${job.native} listed on ${facOf(job.native)}`]); return job; }
+      const gws = {}; for (const k of solKeys) gws[k] = await read(k, { address: facOf(k), abi: FAC, functionName: 'solanaGateway' }).catch(() => sm.gateways?.[k] || null);
+      const urls = [...new Set([...(sm.rpcs || []), 'https://solana-rpc.publicnode.com', 'https://api.mainnet-beta.solana.com'])];
+      const probs = await checkSolanaRoutes(c, read, solAccounts || solAccountsVia(urls, fetchImpl), solKeys, gws);
+      if (probs.length) { await holdDvn('Solana DVN check failed', probs); return job; }
+      if (!job.solCid) job.solCid = await solCidOf(c, job, read);
+      job.solChains = solKeys; job.solGateways = gws; job.holdKind = undefined; job.solCheckedAt = new Date(now()).toISOString(); job.step = 'publish'; await save();
     }
     if (job.step === 'publish') {
       const col = { id: `${job.native}:${job.listingId}`, slug: job.slug, mirrorsSlug: job.slug, name: job.name, native: job.native, contracts: job.mirrors, escrows: job.escrows, img: job.img, fromBlock: job.fromBlock };
+      if (job.solCheckedAt && job.solCid) col.solana = { cid: job.solCid, chains: job.solChains, gateways: job.solGateways, firstId: job.firstId ?? 1, supply: job.supply };
       await kput(K, 'bcol:' + job.slug, JSON.stringify(col)); job.step = 'done'; job.doneAt = new Date().toISOString(); job.waiting = undefined; await save();
       if (onPublish) await Promise.resolve(onPublish(env, job, col)).catch(e => console.log('bridge onPublish failed', e?.message));
     }
@@ -202,14 +228,14 @@ export function makeBridgeAuto({ cfgUrl = 'https://multisea.io/bridge.json', fet
   };
   const stateOf = j => {
     const done = j.step === 'done', n = (j.eids || []).length, m = Object.keys(j.mirrors || {}).length, w = Object.keys(j.wired || {}).length;
-    const state = done ? 'live' : j.hold ? 'held' : j.step === 'failed' ? 'failed' : j.waiting ? 'waiting-gas' : j.step === 'refuel' || j.step === 'list' ? 'queued' : j.step === 'mirrors' ? 'deploying' : j.step === 'wire' || j.step === 'dvncheck' ? 'wiring' : 'publishing';
+    const state = done ? 'live' : j.hold ? 'held' : j.step === 'failed' ? 'failed' : j.waiting ? 'waiting-gas' : j.step === 'refuel' || j.step === 'list' ? 'queued' : j.step === 'mirrors' ? 'deploying' : j.step === 'wire' || j.step === 'dvncheck' || j.step === 'solcheck' ? 'wiring' : 'publishing';
     return { known: true, slug: j.slug, state, step: j.step, chains: n, mirrors: m, wired: w, message: state === 'waiting-gas' ? 'Waiting for gas to reach the deployer on a chain; this resumes automatically.' : state === 'held' ? (j.holdKind === 'dvn' ? 'MultiSea is securing the bridge routes (2 verifiers on every route); an admin will resume this.' : 'MultiSea is checking your collection’s token range; an admin will resume this.') : state === 'failed' ? 'Deployment hit an error; MultiSea has been alerted and will retry.' : undefined };
   };
   // Verify one Listed event against the chain, then queue a job at the `refuel` step. One job per native nft (bnft marker).
   async function enqueueListed(env, c, chain, a, block, txHash, factory) {
     const K = env.COLLECTIONS; const nft = lc(a.nft); const ch = c.chains[chain];
     const have = await K.get('bnft:' + chain + ':' + nft); if (have) return { slug: have, existing: true };
-    const eids = a.eids.map(Number), ks = eids.map(e => keyByEid(c, e));
+    const eids = a.eids.map(Number), se = solEid(c), ks = eids.filter(e => !(se && e === se && c.solanaMirrors)).map(e => keyByEid(c, e));
     if (ks.length < 2 || ks.some(x => !x) || new Set(ks).size !== ks.length || ks[0] !== chain || ks.some(x => !currentFactory(c.chains[x]))) throw perm('listing chains are not all supported');
     const { pub } = mk(c, chain);
     const fac = factory || currentFactory(ch);

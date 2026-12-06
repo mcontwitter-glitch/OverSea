@@ -3,7 +3,7 @@
 // Used by the launchpad, bridge and deploy pages (lazy-loaded) and by the local end-to-end harness in solana/e2e.
 import { Buffer } from "buffer";
 import { PublicKey, TransactionInstruction, SystemProgram, type AccountMeta } from "@solana/web3.js";
-import { keccak256, getBytes, concat, hashMessage, hexlify, SigningKey } from "ethers";
+import { keccak256, getBytes, concat, hashMessage, hexlify, SigningKey, AbiCoder } from "ethers";
 
 /** Devnet/local build. Mainnet: MC deploys with his own program keypair; set VITE_SOLANA_OMNI_ID to that id. */
 export const OMNI_PROGRAM_ID = new PublicKey(
@@ -25,6 +25,7 @@ const D = {
   withdraw: [183, 18, 70, 156, 148, 109, 161, 34], set_paused: [91, 60, 125, 192, 176, 225, 166, 218],
   reveal: [9, 35, 59, 190, 167, 249, 76, 115], refresh_uris: [190, 184, 138, 150, 61, 0, 175, 157], set_collection_uri: [115, 112, 161, 190, 140, 180, 214, 148],
   set_mover: [10, 202, 182, 143, 171, 208, 63, 204], register_existing: [2, 5, 61, 110, 9, 247, 100, 5], existing_copies: [40, 198, 111, 251, 244, 232, 14, 97],
+  set_gateway: [228, 206, 184, 169, 141, 115, 234, 45], register_mirror: [22, 136, 130, 144, 170, 118, 114, 220],
 };
 /** Locked copies per existing_copies transaction (the program's MAX_COPIES_TX). */
 export const MAX_COPIES_TX = 20;
@@ -69,6 +70,8 @@ export const peerPda = (eid: number, pid = OMNI_PROGRAM_ID) => pda([S("Peer"), s
 export const dropPda = (cid: string, pid = OMNI_PROGRAM_ID) => pda([S("Drop"), hex32(cid)], pid);
 export const collectionPda = (cid: string, pid = OMNI_PROGRAM_ID) => pda([S("Collection"), hex32(cid)], pid);
 export const assetPda = (cid: string, id: number, pid = OMNI_PROGRAM_ID) => pda([S("Asset"), hex32(cid), le32(id)], pid);
+/** Bridge mirrors: the chain's MultiSeaSolanaGateway address (set_gateway). */
+export const gatewayPda = (eid: number, pid = OMNI_PROGRAM_ID) => pda([S("Gateway"), storePda(pid).toBytes(), be32(eid)], pid);
 export const requestPda = (cid: string, rid: bigint | number, pid = OMNI_PROGRAM_ID) => pda([S("Req"), hex32(cid), le64(rid)], pid);
 
 // ------------------------------------------------------------------ types
@@ -151,9 +154,10 @@ export function mintIx(a: { minter: PublicKey; cid: string; hubEid: number; next
 export function claimRefundIx(payer: PublicKey, cid: string, rid: bigint, pid = OMNI_PROGRAM_ID) {
   return ix([meta(payer, true), meta(dropPda(cid, pid), true), meta(requestPda(cid, rid, pid), true)], disc("claim_refund").u64(rid).out(), pid);
 }
-export function moveOutIx(a: { holder: PublicKey; cid: string; tokenId: number; dstEid: number; to: Uint8Array; nativeFee: bigint; feeRecipient: PublicKey; sendAccounts: AccountMeta[] }, pid = OMNI_PROGRAM_ID) {
+/** Bridge mirrors pass `mirror: true` (account 3 is then the destination chain's Gateway account). */
+export function moveOutIx(a: { holder: PublicKey; cid: string; tokenId: number; dstEid: number; to: Uint8Array; nativeFee: bigint; feeRecipient: PublicKey; sendAccounts: AccountMeta[]; mirror?: boolean }, pid = OMNI_PROGRAM_ID) {
   const data = disc("move_out").u32(a.tokenId).u32(a.dstEid).bytes(a.to).u64(a.nativeFee).out();
-  return ix([meta(a.holder, true, true), meta(storePda(pid)), meta(dropPda(a.cid, pid)), meta(peerPda(a.dstEid, pid)), meta(assetPda(a.cid, a.tokenId, pid), true),
+  return ix([meta(a.holder, true, true), meta(storePda(pid)), meta(dropPda(a.cid, pid)), meta(a.mirror ? gatewayPda(a.dstEid, pid) : peerPda(a.dstEid, pid)), meta(assetPda(a.cid, a.tokenId, pid), true),
     meta(collectionPda(a.cid, pid), true), meta(a.feeRecipient, true), meta(MPL_CORE_ID), meta(SystemProgram.programId), ...a.sendAccounts], data, pid);
 }
 export function withdrawIx(cid: string, feeRecipient: PublicKey, payout: PublicKey, pid = OMNI_PROGRAM_ID) {
@@ -183,6 +187,32 @@ export function existingCopiesIx(admin: PublicKey, cid: string, start: number, q
     disc("existing_copies").u32(start).u32(qty).out(), pid);
 }
 
+// ------------------------------------------------------------------ bridge mirrors (MultiSeaFactoryV5 listings with Solana)
+/** Admin: the MultiSeaSolanaGateway on chain `eid` (the only sender/receiver for bridge mirrors there). */
+export function setGatewayIx(admin: PublicKey, eid: number, gateway32: Uint8Array, pid = OMNI_PROGRAM_ID) {
+  return ix([meta(admin, true, true), meta(storePda(pid)), meta(gatewayPda(eid, pid), true), meta(SystemProgram.programId)], disc("set_gateway").u32(eid).bytes(gateway32).out(), pid);
+}
+export type MirrorParams = { nativeEid: number; nft: string; lister: string; name: string; collectionUri: string; baseUri: string; json: boolean; payout: PublicKey; royaltyBps: number; eids: number[] };
+/** The listing's collection id on every chain = MultiSeaFactoryV5.cidOf(nativeEid, nft, lister). */
+export const mirrorCid = (nativeEid: number, nft: string, lister: string) => keccak256(AbiCoder.defaultAbiCoder().encode(["uint32", "address", "address"], [nativeEid, nft, lister]));
+export function encodeMirrorParams(p: MirrorParams): Uint8Array {
+  const w = new W().u32(p.nativeEid).bytes(getBytes(p.nft)).bytes(getBytes(p.lister)).str(p.name).str(p.collectionUri).str(p.baseUri).u8(p.json ? 1 : 0).pk(p.payout).u16(p.royaltyBps).u32(p.eids.length);
+  p.eids.forEach((e) => w.u32(e));
+  return w.out();
+}
+/** What the EVM lister signs (EIP-191, wallet signMessage({ message: { raw: digest } })) so `payer` can register the Solana side. */
+export function mirrorDigest(payer: PublicKey, p: MirrorParams, pid = OMNI_PROGRAM_ID): string {
+  return keccak256(concat([S("MultiSeaSolanaMirror"), pid.toBytes(), payer.toBytes(), keccak256(encodeMirrorParams(p)), mirrorCid(p.nativeEid, p.nft, p.lister)]));
+}
+/** The payer (creator's Solana wallet) creates the mirror's drop + Core collection and pays the rent. sig = the lister's
+ *  65-byte signature split by splitApprovalSig; recoveryId 255 = Store admin, no signature. */
+export function registerMirrorIx(a: { payer: PublicKey; params: MirrorParams; sig: Uint8Array; recoveryId: number }, pid = OMNI_PROGRAM_ID) {
+  const cid = mirrorCid(a.params.nativeEid, a.params.nft, a.params.lister);
+  const data = disc("register_mirror").bytes(encodeMirrorParams(a.params)).bytes(a.sig.length ? a.sig : new Uint8Array(64)).u8(a.recoveryId).out();
+  return ix([meta(a.payer, true, true), meta(storePda(pid)), meta(dropPda(cid, pid), true), meta(collectionPda(cid, pid), true), meta(MPL_CORE_ID), meta(SystemProgram.programId)], data, pid);
+}
+export function decodeGateway(d: Uint8Array) { return { eid: new R(d.slice(4)).u32(), address: d.slice(8, 40) }; }
+
 // ------------------------------------------------------------------ accounts (fixed layouts, byte 0 = kind)
 export function decodeStore(d: Uint8Array) {
   const r = new R(d); r.bytes(2);
@@ -194,7 +224,7 @@ export function decodePeer(d: Uint8Array) { return { eid: new R(d.slice(4)).u32(
 export function decodeDrop(d: Uint8Array) {
   const r = new R(d); r.bytes(3);
   const flags = r.u8();
-  const x = { paused: !!(flags & 1), revealed: !!(flags & 2), existing: !!(flags & 4), feeBps: r.u16(), royaltyBps: r.u16(), hubEid: r.u32(), maxSupply: r.u32(),
+  const x = { paused: !!(flags & 1), revealed: !!(flags & 2), existing: !!(flags & 4), mirror: !!(flags & 8), feeBps: r.u16(), royaltyBps: r.u16(), hubEid: r.u32(), maxSupply: r.u32(),
     mintedHere: r.u32(), pendingQty: r.u32(), held: r.u64(), nextRid: r.u64(), cid: "0x" + Buffer.from(r.bytes(32)).toString("hex"),
     owner: r.pk(), payout: r.pk(), collection: r.pk(), feeRecipient: r.pk(), name: "", baseUri: "", preRevealUri: "", eids: [] as number[], phases: [] as Phase[] };
   const [ne, np, nl, bl, pl] = [d[200], d[201], d[202], d[203], d[204]];

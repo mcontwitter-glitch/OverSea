@@ -32,6 +32,7 @@ import { makeLzLegs } from './lzlegs.js';
 import { makeIslandNfts } from './islandnfts.js';
 import { handleRates } from './rates.js';
 import { makeSolMeta } from './solmeta.js';
+import { makeSolMirrorMeta } from './solmirrormeta.js';
 import { handleOnchainUri } from './onchainuri.js';
 import { edgeTtl, edgeCacheKey, floodBlock } from './flood.js';
 import { rpcRace } from './rpcrace.js';
@@ -495,6 +496,7 @@ let _lzlegs; const lzLegs = () => (_lzlegs ??= makeLzLegs({ LP, chains }));
 let _inft; const islandNfts = () => (_inft ??= makeIslandNfts({ CFG, chains, lc, rpcFanout, cached }));
 let _owners; const owners = () => (_owners ??= makeOwners({ chains, STATIC, getCollection, lc, getDyn: listedCol, listDyn: listedCols }));
 let _solmeta; const solMeta = () => (_solmeta ??= makeSolMeta({ CFG }));
+let _solmm; const solMirrorMeta = () => (_solmm ??= makeSolMirrorMeta({ chains }));
 let _ipfsimg; const ipfsImg = () => (_ipfsimg ??= makeIpfsImg());
 let _growth; const growth = () => (_growth ??= makeGrowth({ CFG, chains, lc, bad, ADDR, HASH, getCollection, feeWallet, admins, requireSession, canEdit, relayFetch, saveCollectionPatch }));
 
@@ -956,6 +958,7 @@ export default {
     const ip = req.headers.get('cf-connecting-ip') || 'local';
     // Public marketplace metadata/images (solmeta.js): any origin, no per-minute IP budget (edge-cached, immutable; ME's CDN fetches in bursts). Still counted in FLOOD.
     if (url.pathname.startsWith('/sol/meta/') || url.pathname.startsWith('/sol/img/')) { const r = await solMeta()(req, env, url, ctx); if (r) return r; }
+    if (url.pathname.startsWith('/sol/mirror/')) { const r = await solMirrorMeta()(req, env, url); if (r) return r; }
     if (url.pathname.startsWith('/img/ipfs/')) return ipfsImg().handle(req, url, ctx);
     if (url.pathname.startsWith('/img/nft/')) return listingImages().handle(req, env, url, ctx);
     if (url.pathname.startsWith('/onchain-uri/')) { const r = await handleOnchainUri(req, env, url, { chains: { ...chains, ...(LP.mainnet?.chains || {}) }, kv: env.COLLECTIONS }); if (r) return r; }

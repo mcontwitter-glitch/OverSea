@@ -6,6 +6,8 @@ import { wallet, openConnect, onWallet, API } from './wallet';
 import { esc } from './shell';
 import { bridgeCfg, pubFor, walletFor, NFT, FACTORY, sym, curFactory, allFactories, type BCfg } from './bridgekit';
 import { oneWayReason } from './twoway';
+import { mirrorsCfg } from './solmirror';
+import { solMirrorRegHtml, bindSolMirrorReg, REGISTER_SOL } from './solmirrorreg';
 
 let S: any = null;
 export async function mountListPay(el: HTMLElement) {
@@ -13,12 +15,16 @@ export async function mountListPay(el: HTMLElement) {
   if (!cfg0) { el.innerHTML = ''; return; }
   const cfg: BCfg = cfg0;
   const keys = Object.keys(cfg.chains);
-  const s = (S ??= { native: keys[0], nft: '', sel: new Set<string>(keys), verified: '' as string, owner: '' as string, msg: '', cls: 'mut', busy: false, paid: '', fee: null as bigint | null, feeKey: '' });
-  const eidsOf = () => [s.native, ...[...s.sel].filter(k => k !== s.native)].map(k => cfg.chains[k].eid);
+  const s = (S ??= { native: keys[0], nft: '', sel: new Set<string>(keys), verified: '' as string, owner: '' as string, msg: '', cls: 'mut', busy: false, paid: '', fee: null as bigint | null, feeKey: '', sol: false, listed: false });
+  // Solana (bridge mirror) is offered only when bridge.json switches solanaMirrors on and the native chain lists on factoryV5.
+  const MCfg = mirrorsCfg(cfg);
+  const solAvail = () => !!MCfg && !!cfg.chains[s.native].factoryV5 && !/^0x0{40}$/i.test(cfg.chains[s.native].factoryV5!);
+  const withSol = () => s.sol && solAvail();
+  const eidsOf = () => [...[s.native, ...[...s.sel].filter(k => k !== s.native)].map(k => cfg.chains[k].eid), ...(withSol() ? [MCfg!.eid] : [])];
   const N = () => sym(cfg.chains[s.native]);
   const fmt = (w: bigint) => { const [a, b = ''] = formatEther(w).split('.'); return a + (b ? '.' + b.slice(0, 6).replace(/0+$/, '') : ''); };
   async function loadFee() {
-    const key = s.native + ':' + [...s.sel].sort().join(','); if (s.feeKey === key) return; s.feeKey = key; s.fee = null; draw();
+    const key = s.native + ':' + [...s.sel].sort().join(',') + (withSol() ? ':sol' : ''); if (s.feeKey === key) return; s.feeKey = key; s.fee = null; draw();
     if (s.sel.size < 2) return;
     try { const c = cfg.chains[s.native]; s.fee = await pubFor(c).readContract({ address: curFactory(c), abi: FACTORY, functionName: 'listingFee', args: [eidsOf()] }); }
     catch { s.fee = null; } if (s.feeKey === key) draw();
@@ -34,18 +40,21 @@ export async function mountListPay(el: HTMLElement) {
      <div class="two"><label>Native chain<select data-k="native">${keys.map(k => `<option value="${k}" ${k === s.native ? 'selected' : ''}>${esc(cfg.chains[k].name)}</option>`).join('')}</select></label>
       <label>Collection contract on ${esc(cfg.chains[s.native].name)}<input data-k="nft" placeholder="0x…" value="${esc(s.nft)}"></label></div>
      <div class="gh">Chains <span class="mut small">(native chain always included)</span></div>
-     <div class="lpchips">${keys.map(k => `<button type="button" class="lpchip ${s.sel.has(k) ? 'on' : ''}" data-chain="${k}" ${k === s.native ? 'disabled' : ''}><img class="cl" src="/logos/${cfg.chains[k].logo}.svg" alt="">${esc(cfg.chains[k].name)}${s.sel.has(k) ? ' ✓' : ''}</button>`).join('')}</div>
+     <div class="lpchips">${keys.map(k => `<button type="button" class="lpchip ${s.sel.has(k) ? 'on' : ''}" data-chain="${k}" ${k === s.native ? 'disabled' : ''}><img class="cl" src="/logos/${cfg.chains[k].logo}.svg" alt="">${esc(cfg.chains[k].name)}${s.sel.has(k) ? ' ✓' : ''}</button>`).join('')}${solAvail() ? `<button type="button" class="lpchip ${s.sol ? 'on' : ''}" data-sol="1"><img class="cl" src="/logos/solana.svg" alt="">Solana${s.sol ? ' ✓' : ''}</button>` : ''}</div>
+     ${withSol() ? `<p class="mut small">Solana: no MultiSea gas on Solana. After paying, you register the collection on Solana once from your Solana wallet (≈${REGISTER_SOL} SOL). Holders pay their NFT's Solana rent when they bridge it there.</p>` : ''}
      <div class="lpprice"><span>Listing fee for ${n} chain${n > 1 ? 's' : ''}</span><b>${n < 2 ? 'Pick at least 2 chains' : fee != null ? fmt(fee) + ' ' + N() : 'Loading…'}</b></div>
      <p class="mut small">The listing fee is just the gas MultiSea spends deploying your escrow and mirrors and wiring them together on each chain you pick, updated from live gas prices. There is no markup beyond a small buffer for gas spikes, and any overpayment is refunded in the same transaction.</p>
      <ol class="lpsteps">
       <li class="${wallet.address ? 'done' : ''}">Connect the wallet that deployed / owns the contract ${wallet.address ? '✓' : ''}</li>
       <li class="${verified ? 'done' : ''}">Verify ownership with Sign-In With Ethereum (must match the contract's <code>owner()</code>) ${verified ? '✓' : ''}</li>
-      <li class="${s.paid ? 'done' : ''}">Pay the listing fee on ${esc(cfg.chains[s.native].name)} ${s.paid ? '✓' : ''}</li></ol>
+      <li class="${s.paid ? 'done' : ''}">Pay the listing fee on ${esc(cfg.chains[s.native].name)} ${s.paid ? '✓' : ''}</li>${withSol() ? '<li>Register on Solana (one time, from your Solana wallet)</li>' : ''}</ol>
      <p class="msg ${s.cls}">${s.msg}</p>
      <div class="lpbtns">${!wallet.address ? '<button type="button" class="bbtn" data-act="lp-connect">Connect wallet</button>'
        : !verified ? `<button type="button" class="bbtn" data-act="lp-verify" ${okAddr && !s.busy ? '' : 'disabled'}>Verify ownership (SIWE)</button>`
-       : s.paid ? '' : `<button type="button" class="bbtn" data-act="lp-pay" ${n >= 2 && fee != null && !s.busy ? '' : 'disabled'}>Pay ${fee != null ? fmt(fee) + ' ' + N() : ''} &amp; list</button>`}</div>
+       : s.paid || s.listed ? '' : `<button type="button" class="bbtn" data-act="lp-pay" ${n >= 2 && fee != null && !s.busy ? '' : 'disabled'}>Pay ${fee != null ? fmt(fee) + ' ' + N() : ''} &amp; list</button>`}</div>
+    ${withSol() && (s.paid || s.listed) ? solMirrorRegHtml(cfg, { native: s.native, nft: s.nft, chains: [...s.sel] }) : ''}
     </div>`;
+    if (withSol() && (s.paid || s.listed)) bindSolMirrorReg(el, cfg, { native: s.native, nft: s.nft, chains: [...s.sel] }, draw);
   }
   async function verify() {
     s.busy = true; s.msg = 'Reading owner() on-chain…'; s.cls = 'mut'; draw();
@@ -95,7 +104,7 @@ export async function mountListPay(el: HTMLElement) {
       // already listed on the current factory OR an older one (a V4 factory does not know V3 listings)
       let ex = '0x0000000000000000000000000000000000000000';
       for (const f of allFactories(c)) { const e = await pub.readContract({ address: f, abi: FACTORY, functionName: 'escrowOf', args: [s.nft as Address] }).catch(() => ex) as string; if (!/^0x0{40}$/i.test(e)) { ex = e; break; } }
-      if (!/^0x0{40}$/i.test(ex)) { if (await track(true)) { s.busy = false; draw(); return; } throw new Error('This collection is already listed on MultiSea (escrow ' + ex + ').'); }
+      if (!/^0x0{40}$/i.test(ex)) { s.listed = withSol(); if (await track(true)) { s.busy = false; draw(); return; } if (s.listed) { s.msg = 'Already listed. Register it on Solana below if you have not yet.'; s.cls = 'mut'; s.busy = false; draw(); return; } throw new Error('This collection is already listed on MultiSea (escrow ' + ex + ').'); }
       s.msg = 'Checking the collection can bridge both ways…'; draw();
       const oneWay = await oneWayReason(pub, s.nft as Address, wallet.address as Address, curFactory(c));
       if (oneWay) throw new Error(oneWay);
@@ -116,6 +125,7 @@ export async function mountListPay(el: HTMLElement) {
   el.addEventListener('input', e => { const t = e.target as HTMLInputElement; if (t.dataset.k === 'nft') { s.nft = t.value.trim(); s.verified = ''; } });
   el.addEventListener('change', e => { const t = e.target as HTMLInputElement; if (t.dataset.k === 'native') { s.native = t.value; s.sel.add(t.value); s.verified = ''; draw(); loadFee(); } if (t.dataset.k === 'nft') setTimeout(draw); });
   el.addEventListener('click', e => { const t = e.target as HTMLElement; const ch = t.closest('[data-chain]') as HTMLElement | null; const a = t.closest('[data-act]') as HTMLElement | null;
+    if (t.closest('[data-sol]')) { e.stopPropagation(); s.sol = !s.sol; draw(); loadFee(); return; }
     if (ch) { e.stopPropagation(); const k = ch.dataset.chain!; if (k !== s.native) { s.sel.has(k) ? s.sel.delete(k) : s.sel.add(k); draw(); loadFee(); } return; }
     if (!a) return; e.stopPropagation();
     if (a.dataset.act === 'lp-connect') openConnect(); if (a.dataset.act === 'lp-verify') verify(); if (a.dataset.act === 'lp-pay') pay(); });

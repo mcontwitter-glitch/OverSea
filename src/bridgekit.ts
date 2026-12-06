@@ -7,13 +7,15 @@ import { chainPicker } from './chainpick';
 import { SOLANA_ON, SOL_SOON, onSolanaFlag } from './solflag';
 import { chainPaused } from './bridgeflag';
 export type BCfg = { network: string; mode: string; feeWallet: string; supportedChains: number; lzGas: number; pausedChains?: Record<string, string>; tiers?: { min: number; max: number; eth: string; label?: string }[];
-  chains: Record<string, { name: string; chainId: number; eid: number; rpc: string; explorer: string; factory: string | null; factoryV4?: string | null; priorFactories?: string[]; endpoint?: string; dvns?: { labs: string; horizen: string }; refuel?: string; logo: string; native?: string; lzScan?: string }>;
-  collections: { id: string; slug: string; mirrorsSlug: string; name: string; native: string; contracts: Record<string, Address>; escrows: Record<string, Address>; img: string; fromBlock: Record<string, number>; kind?: 'omni'; cid?: `0x${string}`; supply?: number }[] };
+  chains: Record<string, { name: string; chainId: number; eid: number; rpc: string; explorer: string; factory: string | null; factoryV4?: string | null; factoryV5?: string | null; priorFactories?: string[]; endpoint?: string; dvns?: { labs: string; horizen: string }; refuel?: string; logo: string; native?: string; lzScan?: string }>;
+  collections: { id: string; slug: string; mirrorsSlug: string; name: string; native: string; contracts: Record<string, Address>; escrows: Record<string, Address>; img: string; fromBlock: Record<string, number>; kind?: 'omni'; cid?: `0x${string}`; supply?: number; solana?: import('./solmirror').ColSolana }[] };
 type BChain = BCfg['chains'][string];
 /** New listings / prepays go to MultiSeaFactoryV4 (Labs + Horizen wiring) once its address is recorded in bridge.json, else the V3 `factory`. */
-export const curFactory = (c: BChain): Address => ((c.factoryV4 && !/^0x0{40}$/i.test(c.factoryV4) ? c.factoryV4 : c.factory) || '0x0000000000000000000000000000000000000000') as Address;
+const isSet = (a?: string | null): a is string => !!a && !/^0x0{40}$/i.test(a);
+/** MultiSeaFactoryV5 (Solana bridge mirrors) wins once recorded (factoryV5 null until MC deploys it). */
+export const curFactory = (c: BChain): Address => ((isSet(c.factoryV5) ? c.factoryV5 : isSet(c.factoryV4) ? c.factoryV4 : c.factory) || '0x0000000000000000000000000000000000000000') as Address;
 /** Every factory that may already hold a listing on this chain (current first). */
-export const allFactories = (c: BChain): Address[] => [...new Set([c.factoryV4, c.factory, ...(c.priorFactories || [])].filter((a): a is string => !!a && !/^0x0{40}$/i.test(a)).map(a => a.toLowerCase()))] as Address[];
+export const allFactories = (c: BChain): Address[] => [...new Set([c.factoryV5, c.factoryV4, c.factory, ...(c.priorFactories || [])].filter((a): a is string => !!a && !/^0x0{40}$/i.test(a)).map(a => a.toLowerCase()))] as Address[];
 let cfgP: Promise<BCfg | null> | null = null;
 // Static config + collections the server auto-listed from creator prepayments (GET /bridge/collections) on mainnet.
 export const bridgeCfg = (): Promise<BCfg | null> => (cfgP ??= fetch('/bridge.json', { cache: 'no-cache' }).then(r => (r.ok ? r.json() : null)).catch(() => null).then(async (c: BCfg | null) => {
@@ -118,10 +120,19 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
   // Solana for existing multichain collections whose Solana side exists (src/solexist.ts): EVM -> Solana through the chain's
   // mover, Solana -> EVM through the program's move_out. A local chains copy, so the shared bridge config is untouched.
   const SX = SOLANA_ON && cols.some(c => c.kind === 'omni' && c.cid) ? await import('./solexist') : null;
-  const solOk = await Promise.all(cols.map(c => (SX && c.kind === 'omni' && c.cid ? SX.hasSolanaSide(c.cid) : false)));
-  const cfg: BCfg = solOk.some(Boolean) ? { ...cfg0, chains: { ...cfg0.chains, solana: { name: 'Solana', chainId: 0, eid: SX!.SOL_EID, rpc: '', explorer: 'https://solscan.io', factory: null, logo: 'solana', native: 'SOL' } } } : cfg0;
-  const SW = SX ? await import('./solwallet') : null;
+  // Bridge mirrors on Solana (src/solmirror.ts): only when bridge.json switches solanaMirrors on and the worker published the
+  // collection with `solana` after its 2-of-2 Solana route check, and the creator registered the Solana side.
+  const MX = cols.some(c => c.solana?.cid) ? await import('./solmirror') : null;
+  const MC = MX ? MX.mirrorsCfg(cfg0) : null;
+  const solOk = await Promise.all(cols.map(c => (SX && c.kind === 'omni' && c.cid ? SX.hasSolanaSide(c.cid) : MC && c.solana?.cid ? MX!.isRegistered(MC, c.solana.cid) : false)));
+  const SOLE = SX ? SX.SOL_EID : MC?.eid || 30168;
+  const cfg: BCfg = solOk.some(Boolean) ? { ...cfg0, chains: { ...cfg0.chains, solana: { name: 'Solana', chainId: 0, eid: SOLE, rpc: '', explorer: 'https://solscan.io', factory: null, logo: 'solana', native: 'SOL' } } } : cfg0;
+  const SW = SX || (MC && solOk.some(Boolean)) ? await import('./solwallet') : null;
   const keys = (i: number) => [...Object.keys(cols[i].contracts), ...(solOk[i] ? ['solana'] : [])];
+  const isMir = () => !!(MC && C().solana?.cid && solOk[s.col]);
+  // Mirror routes: the EVM side must be one of the collection's Solana chains (V5 escrow + gateway).
+  const mirGw = (k: string) => (C().solana?.chains.includes(k) ? (C().solana!.gateways[k] as Address) : null);
+  const mirBlock = async (k: string) => { const gw = mirGw(k); if (!gw) return `Solana bridging is not available from ${cfg.chains[k].name} for this collection.`; return MX!.solRouteBlock(MC!, cfg.chains[k].eid, gw, reader(k, cfg.chains[k])); };
   const isSol = (k: string) => k === 'solana';
   const solMe = () => SW?.solWallet.pubkey?.toBase58() || '';
   const pauseOf = (k: string) => chainPaused(k, cfg0);
@@ -245,8 +256,8 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
      <label class="bl">Recipient on ${esc(cfg.chains[s.to].name)}<input data-k="recip" placeholder="${esc(isSol(s.to) ? solMe() || 'Solana address' : wallet.address || '0x…')}" value="${esc(s.recip)}"></label>
      ${picksHtml()}
      ${isSol(s.to) && !solMe() && !s.recip ? '<p class="mut small">Enter a Solana address, or <button class="lnk small" data-act="solconnect">connect Phantom / Solflare</button> to receive it in that wallet.</p>' : ''}
-     ${isSol(s.from) ? `<div class="bfee"><div><span>Move fee</span><b>${SX!.MOVE_FEE_SOL} SOL</b></div><div><span>LayerZero delivery</span><b>quoted at signing</b></div><p class="mut small">Paid in SOL from your Solana wallet. The LayerZero fee is charged at its live quote (capped at ${SX!.MAX_LZ_SOL} SOL).</p></div>` : `<div class="bfee"><div><span>Platform fee</span><b>${C().kind === 'omni' ? (q ? `${fmtE(q.p)} ${N()}` : '…') : `$0.30${q ? ` ≈ ${fmtE(q.p)} ${N()}` : ''}`}</b></div><div><span>LayerZero delivery</span><b>${q ? fmtE(q.lz) + ' ' + N() : '…'}</b></div><div class="tot"><span>Total</span><b>${q ? fmtE(tot) + ' ' + N() : '…'}</b></div>
-      ${C().kind === 'omni' ? `<p class="mut small">The LayerZero fee is quoted by the ${isSol(s.to) ? 'Solana mover' : 'escrow'} and any excess is refunded.${isSol(s.to) ? ' First time: one extra approval lets the mover lock the NFT in the escrow.' : ''}</p>` : `<p class="mut small">$0.30 is priced live from the ${esc(N())}/USD price feed on ${esc(cfg.chains[s.from].name)}. The LayerZero fee is quoted by the endpoint and any excess is refunded.</p>`}</div>`}
+     ${isSol(s.from) ? `<div class="bfee"><div><span>Move fee</span><b>${SX?.MOVE_FEE_SOL ?? 0.001} SOL</b></div><div><span>LayerZero delivery</span><b>quoted at signing</b></div><p class="mut small">Paid in SOL from your Solana wallet. The LayerZero fee is charged at its live quote (capped at ${SX?.MAX_LZ_SOL ?? 0.05} SOL).</p></div>` : `<div class="bfee"><div><span>Platform fee</span><b>${C().kind === 'omni' ? (q ? `${fmtE(q.p)} ${N()}` : '…') : `$0.30${q ? ` ≈ ${fmtE(q.p)} ${N()}` : ''}`}</b></div><div><span>LayerZero delivery</span><b>${q ? fmtE(q.lz) + ' ' + N() : '…'}</b></div><div class="tot"><span>Total</span><b>${q ? fmtE(tot) + ' ' + N() : '…'}</b></div>
+      ${C().kind === 'omni' ? `<p class="mut small">The LayerZero fee is quoted by the ${isSol(s.to) ? 'Solana mover' : 'escrow'} and any excess is refunded.${isSol(s.to) ? ' First time: one extra approval lets the mover lock the NFT in the escrow.' : ''}</p>` : `<p class="mut small">$0.30 is priced live from the ${esc(N())}/USD price feed on ${esc(cfg.chains[s.from].name)}. The LayerZero fee is quoted by the endpoint and any excess is refunded.${isSol(s.to) ? ' The first time this NFT goes to Solana, it also carries the Solana account rent (about 0.0035 SOL) for its Solana NFT; after that it is released from the vault with no rent.' : ''}</p>`}</div>`}
      ${stuckHtml()}
      ${s.block && s.sel != null ? `<p class="msg err">${esc(s.block)}</p>` : ''}
      <p class="msg ${s.cls}">${s.status}${s.link ? ` <a href="${esc(s.link)}" target="_blank" rel="noopener">View transaction ↗</a>` : ''}</p>
@@ -267,7 +278,8 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
   }
   async function loadIds0() {
     if (isSol(s.from)) { const me = solMe(); if (!me) return draw(); s.loading = !s.ids.length; draw();
-      try { const all = Array.from({ length: C().supply || 0 }, (_, i) => i + 1); const m = await SX!.solCopies(C().cid!, all); s.ids = all.filter(id => m.get(id) === me); }
+      try { if (isMir()) { const sm = C().solana!; const all = Array.from({ length: sm.supply || 0 }, (_, i) => i + (sm.firstId ?? 1)); const m = await MX!.solOwners(MC!, sm.cid, all); s.ids = all.filter(id => m.get(id) === me); }
+        else { const all = Array.from({ length: C().supply || 0 }, (_, i) => i + 1); const m = await SX!.solCopies(C().cid!, all); s.ids = all.filter(id => m.get(id) === me); } }
       catch (e: any) { s.status = 'Could not load NFTs on Solana: ' + (e.message || e); s.cls = 'err'; }
       s.loading = false; return draw(); }
     if (!wallet.address) return draw();
@@ -312,7 +324,11 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
   }
   async function quote() {
     if (pauseOf(s.from) || pauseOf(s.to)) { s.quote = null; return draw(); }
-    if (isSol(s.from)) { s.quote = null; return draw(); }
+    if (isSol(s.from)) { s.quote = null; if (isMir()) { const blk = await mirBlock(s.to); if (blk) { s.status = blk; s.cls = 'err'; } } return draw(); }
+    if (isSol(s.to) && isMir()) { const blk = await mirBlock(s.from); if (blk) { s.quote = null; s.status = blk; s.cls = 'err'; return draw(); }
+      try { const r = (s.recip && MX!.isSolAddr(s.recip)) ? s.recip : solMe() || '11111111111111111111111111111111';
+        const [p, lz] = await reader(s.from, cfg.chains[s.from]).readContract({ address: C().escrows[s.from], abi: MX!.ESCROW3, functionName: 'quoteSolana', args: [BigInt(s.sel ?? (C().solana!.firstId ?? 1)), MX!.sol32(r)] }) as [bigint, bigint];
+        s.quote = { p, lz }; } catch (e: any) { s.quote = null; s.status = 'Fee quote unavailable: ' + (e.shortMessage || e.message); s.cls = 'err'; } return draw(); }
     if (isSol(s.to)) { try { const r = (s.recip && SX!.isSolAddr(s.recip)) ? s.recip : solMe() || '11111111111111111111111111111111';
       const [p, lz] = await reader(s.from, cfg.chains[s.from]).readContract({ address: SX!.moverOf(s.from), abi: SX!.MOVER, functionName: 'quoteToSolana', args: [C().cid!, BigInt(s.sel ?? 1), SX!.sol32(r)] }) as [bigint, bigint];
       s.quote = { p, lz }; } catch (e: any) { s.quote = null; s.status = 'Fee quote unavailable: ' + (e.shortMessage || e.message); s.cls = 'err'; } return draw(); }
@@ -416,6 +432,7 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
   // EVM -> Solana: approve the chain's mover for the id (once), then mover.toSolana locks it in the V1 escrow and LayerZero
   // makes the Solana copy active in the recipient's wallet.
   async function toSolana() {
+    if (isMir()) return toSolanaMirror();
     const to = s.recip || solMe();
     if (!SX!.isSolAddr(to)) { s.status = 'Recipient must be a Solana address (connect Phantom / Solflare or paste one).'; s.cls = 'err'; return draw(); }
     s.busy = true; s.link = ''; s.status = 'Switching network…'; s.cls = 'mut'; draw();
@@ -439,6 +456,35 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     } catch (e: any) { s.status = e?.code === 4001 ? 'Rejected in wallet.' : (e.shortMessage || e.message || String(e)); s.cls = 'err'; }
     s.busy = false; await loadIds(); quote();
   }
+  // EVM -> Solana for a bridge mirror: approve the chain's escrow (once), then escrow.bridgeToSolana locks it and the gateway
+  // sends it; the Solana program mints it (first time, rent inside the LayerZero fee) or releases the same asset from its vault.
+  async function toSolanaMirror() {
+    const to = s.recip || solMe();
+    if (!MX!.isSolAddr(to)) { s.status = 'Recipient must be a Solana address (connect Phantom / Solflare or paste one).'; s.cls = 'err'; return draw(); }
+    s.busy = true; s.link = ''; s.status = 'Checking…'; s.cls = 'mut'; draw();
+    const ctx: { chain?: string; native?: string; blocked?: string } = { chain: cfg.chains[s.from].name, native: N() };
+    try {
+      const blk = await mirBlock(s.from); if (blk) { ctx.blocked = blk; throw new Error(blk); }
+      const c = cfg.chains[s.from]; const pub = reader(s.from, c); const token = C().contracts[s.from]; const escrow = C().escrows[s.from]; const id = BigInt(s.sel!);
+      BLK.delete(`${s.col}:${s.from}`); const rb = await blockedReason(Number(id)); if (rb) { s.block = rb; ctx.blocked = rb; throw new Error(rb); }
+      s.status = 'Switching network…'; draw();
+      const w = await walletFor(c);
+      const ok = (await pub.readContract({ address: token, abi: NFT, functionName: 'getApproved', args: [id] }) as string).toLowerCase() === escrow.toLowerCase()
+        || (await pub.readContract({ address: token, abi: NFT, functionName: 'isApprovedForAll', args: [wallet.address as Address, escrow] }));
+      if (!ok) { s.status = `Step 1/2: allow the MultiSea escrow to lock #${s.sel}…`; draw();
+        const h = await w.writeContract({ address: token, abi: NFT, functionName: 'approve', args: [escrow, id] }); await pub.waitForTransactionReceipt({ hash: h }); }
+      const [p, lz] = await pub.readContract({ address: escrow, abi: MX!.ESCROW3, functionName: 'quoteSolana', args: [id, MX!.sol32(to)] }) as [bigint, bigint];
+      s.quote = { p, lz }; s.status = `${ok ? '' : 'Step 2/2: '}confirm the bridge to Solana (${fmtE(p + lz)} ${N()}) in your wallet…`; draw();
+      const h = await w.writeContract({ address: escrow, abi: MX!.ESCROW3, functionName: 'bridgeToSolana', args: [id, MX!.sol32(to)], value: p + (lz * 102n) / 100n });
+      const r = await pub.waitForTransactionReceipt({ hash: h }); if (r.status !== 'success') throw new Error('Transaction reverted');
+      s.link = `https://layerzeroscan.com/tx/${h}`;
+      s.status = `✓ #${s.sel} locked on ${c.name}. LayerZero is delivering it to Solana (usually a few minutes).`; s.cls = 'ok'; draw();
+      for (let i = 0; i < 100; i++) { await new Promise(r => setTimeout(r, 6000));
+        const o = (await MX!.solOwners(MC!, C().solana!.cid, [Number(id)]).catch(() => null))?.get(Number(id));
+        if (o === to) { s.status = `✓ Delivered: #${s.sel} is now in ${to.slice(0, 4)}…${to.slice(-4)} on Solana.`; break; } }
+    } catch (e: any) { s.status = bridgeErr(e, ctx); s.cls = 'err'; }
+    s.busy = false; await loadIds(); quote();
+  }
   // Solana -> EVM: move_out locks the Solana copy and sends MOVE to the destination chain's V1 escrow, which releases the id.
   async function fromSolana() {
     if (!solMe()) { (await import('./solmenu')).openSolConnect(); return; }
@@ -447,7 +493,8 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
     if (!/^0x[0-9a-fA-F]{40}$/.test(to)) { s.status = `Enter the 0x address to receive it on ${cfg.chains[s.to].name}, or connect your EVM wallet.`; s.cls = 'err'; return draw(); }
     s.busy = true; s.link = ''; s.status = 'Approve the move in your Solana wallet…'; s.cls = 'mut'; draw();
     try {
-      const id = s.sel; const sig = await SX!.solToEvm(C().cid!, id, cfg.chains[s.to].eid, C().escrows[s.to], to);
+      if (isMir()) { const blk = await mirBlock(s.to); if (blk) throw new Error(blk); }
+      const id = s.sel; const sig = isMir() ? await MX!.solToEvm(MC!, C().solana!.cid, id, cfg.chains[s.to].eid, mirGw(s.to)!, to) : await SX!.solToEvm(C().cid!, id, cfg.chains[s.to].eid, C().escrows[s.to], to);
       s.link = sig ? `https://solscan.io/tx/${sig}` : ''; // '' = confirmation timed out but the chain shows it landed
       s.status = `✓ #${id} locked on Solana. LayerZero is delivering it to ${cfg.chains[s.to].name} (usually a few minutes).`; s.cls = 'ok'; draw();
       const dpub = reader(s.to, cfg.chains[s.to]); const dtoken = C().contracts[s.to];
