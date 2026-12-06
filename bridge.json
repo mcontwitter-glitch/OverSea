@@ -26,7 +26,7 @@
    "explorer": "https://etherscan.io",
    "factory": "0x5151e5ff163ed2FBff96eDacC9b0e0277c411c8E",
    "factoryV4": "0xc7157A51731e1C3EC2f1a050B48135981C2201A6",
-   "factoryV5": null,
+   "factoryV5": "0x03b31b769A42cE33972D3246B1F15b5A27bd04db",
    "refuel": "0xE1f217F8E1c4310B7edBa5BdF5443b4fc1ff1aeb",
    "endpoint": "0x1a44076050125825900e736c501f859c50fE728c",
    "dvns": {
@@ -44,7 +44,7 @@
    "explorer": "https://basescan.org",
    "factory": "0x2aef9B154958842a51dd30AD2BfA5C6406E7f850",
    "factoryV4": "0x9211aab7dABf516ec22F37Ab03880A8460f9A0A3",
-   "factoryV5": null,
+   "factoryV5": "0xf7d2CD0386489f1AC3A8247Ed995931c88e83EC2",
    "refuel": "0xE1f217F8E1c4310B7edBa5BdF5443b4fc1ff1aeb",
    "endpoint": "0x1a44076050125825900e736c501f859c50fE728c",
    "dvns": {
@@ -80,7 +80,7 @@
    "explorer": "https://bscscan.com",
    "factory": "0xBe7B8bEC388E405d13E97121ea1E5a22eFaD96A4",
    "factoryV4": "0xAe2Eab70eB18E7eE72D043d8257157b89F0d2B35",
-   "factoryV5": null,
+   "factoryV5": "0xAD7482D5BA37E5A812e7fDdaA0Db96e4Fe8f48Cb",
    "refuel": "0xf601e05639521dBFF5C27Cb0fb104c84FFfFB419",
    "endpoint": "0x1a44076050125825900e736c501f859c50fE728c",
    "dvns": {
@@ -98,7 +98,7 @@
    "explorer": "https://robinhoodchain.blockscout.com",
    "factory": "0xd90243Fc292B19a11333C9A901e134518e869c3b",
    "factoryV4": "0x9211aab7dABf516ec22F37Ab03880A8460f9A0A3",
-   "factoryV5": null,
+   "factoryV5": "0xf7d2CD0386489f1AC3A8247Ed995931c88e83EC2",
    "priorFactories": [
     "0x85F8EcA695CD9293ce292590B875e4BE5f8c6E55",
     "0x6a140fdBa6b79716FF607EA72cbCe09Df8ABd81D"
@@ -134,8 +134,8 @@
  },
  "_factoryV4": "factoryV4: MultiSeaFactoryV4 (wire() writes LayerZero Labs + Horizen, 2 required). Recorded Dec 5, 2026 after on-chain verification. New listings, prepays and the worker pipeline use it; `factory` and priorFactories still resolve existing listings. ApeChain stays null until it restarts and V4 is deployed there. dvns/endpoint: the 2-of-2 check (worker + bridge page).",
  "solanaMirrors": {
-  "_note": "Solana as a bridge mirror chain (MultiSeaFactoryV5 + MultiSeaSolanaGateway). Off until MC deploys from /deploy-bridge-v3-fix and sends the addresses: then factoryV5 per chain, gateways, enabled:true.",
-  "enabled": false,
+  "_note": "Solana as a bridge mirror chain (MultiSeaFactoryV5 + MultiSeaSolanaGateway). Recorded Dec 6, 2026 after on-chain verification of the 10 V5 steps and Solana set_gateway + nonce links on Ethereum, Base, BNB and Robinhood. ApeChain stays null until it restarts and V5 is deployed there. Addresses: config/bridgev5-deployed.json.",
+  "enabled": true,
   "eid": 30168,
   "programId": "ELFn27BHnJV5MxtpwsZSebgfjRqFwfHEf2Ar3gzGD2LH",
   "store": "3QrDPzgECtVhH3Lh8BPhgUXceLoZUakbVLkAeJ8nEMUY",
@@ -147,11 +147,12 @@
   },
   "registerSol": 0.0125,
   "gateways": {
-   "ethereum": null,
-   "base": null,
+   "ethereum": "0x5735d222102C35cEF5013c8351Ba7a297b64231F",
+   "base": "0x836b237ff836bA62436e3D08049782c60b3155DD",
    "apechain": null,
-   "bnb": null,
-   "robinhood": null
+   "bnb": "0x64A64dB524EB07A53E2460109c773449cBD15655",
+   "robinhood": "0x47C01aFF38B0eBeB45121155E0389F3F7d93B8b7"
   }
- }
+ },
+ "_factoryV5": "factoryV5: MultiSeaFactoryV5 (Solana bridge mirrors; Labs + Horizen on EVM mesh and each Solana gateway). Recorded Dec 6, 2026 after on-chain verification. New listings, prepays and the worker pipeline use it where recorded; factoryV4 / factory / priorFactories still resolve existing listings. ApeChain stays null. solanaMirrors.enabled is true; gateways per chain are under solanaMirrors.gateways. Deployers: config/bridgev5-deployed.json."
 }
