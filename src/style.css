@@ -824,3 +824,10 @@ body.embedbody #app{min-height:100vh}
 .embedcard input[type=number]{width:72px;margin-left:8px}
 .agent8004{margin:10px 0;padding:8px 10px;border:1px solid #2a2a2a;border-radius:10px;font-size:13px;line-height:1.5}
 .agent8004 a{color:#5cb3ff;text-decoration:underline}
+
+/* Perps tab (Island's): holders-only card + the gated app frame */
+.tabs .lk{vertical-align:-1px;margin-left:3px;opacity:.7}
+.pcard{max-width:520px;margin:48px auto;padding:28px 24px;text-align:center;background:#0a1018;border:1px solid #45bdfa44;border-radius:16px}.pcard h3{margin:0 0 8px;font-size:20px}.pcard p{margin:0 0 18px;color:#aeb4c0;line-height:1.5}
+.perpsframe{display:block;width:100%;height:calc(100vh - 150px);min-height:620px;border:0;background:#0D1117;border-radius:12px;margin-top:12px}
+.tabs{overflow-x:auto;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}.tabs button{white-space:nowrap;flex:none}
+@media(max-width:600px){.tabs{gap:16px}}

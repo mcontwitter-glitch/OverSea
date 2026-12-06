@@ -11,3 +11,9 @@ No new Cloudflare bindings or secrets are required. Chat messages, five-minute h
 - `POST /profile` — SIWE-authed `{ name, avatar }` or `{ name, nft }`; NFT ownership is checked with `ownerOf` and its image must use the validated `/media/` path
 
 `worker/src/gates.js` mirrors only the server-required gate fields from `config/gates.json`; update both when adding a gated collection. Tests: `node --test test/*.test.mjs`.
+
+## Perps (Island holders only)
+`src/perps.js`: `POST /perps/token` (SIWE session + at least one Island on any Islands chain, escrow excluded) returns a short-lived `/perps/app/<token>` URL; that URL serves the app file only while the token exists in KV (2 h). The app is one static HTML file (mcontwitter-glitch/perps-alchemy `index.html`) kept in KV key `perps:app`, never in a public site. Update it with:
+
+    curl -sL https://raw.githubusercontent.com/mcontwitter-glitch/perps-alchemy/main/index.html -o /tmp/perps-app.html
+    CLOUDFLARE_ACCOUNT_ID=6492a246aad487a95f20f8f0b8cbd03f npx wrangler kv key put perps:app --path /tmp/perps-app.html --namespace-id fad2fd1bd7624356b252df2f38d16b28

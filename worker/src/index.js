@@ -30,6 +30,7 @@ import { solAllowed, solFanout, solRpcError } from './solrpc.js';
 import { corsHeaders } from './cors.js';
 import { makeLzLegs } from './lzlegs.js';
 import { makeIslandNfts } from './islandnfts.js';
+import { makePerps } from './perps.js';
 import { handleRates } from './rates.js';
 import { makeSolMeta } from './solmeta.js';
 import { makeSolMirrorMeta } from './solmirrormeta.js';
@@ -494,6 +495,7 @@ let _chat; const holderChat = () => (_chat ??= makeHolderChat({ CFG, lc, bad, AD
 let _btc; const btcRoutes = () => (_btc ??= makeBtcRoutes({ bad }));
 let _activity; const activity = () => (_activity ??= makeActivity({ chains, lc, STATIC, cached, getDyn: listedCol, listDyn: listedCols }));
 let _lzlegs; const lzLegs = () => (_lzlegs ??= makeLzLegs({ LP, chains }));
+let _perps; const perps = () => (_perps ??= makePerps({ CFG, lc, bad, ADDR, requireSession, rpcFanout }));
 let _inft; const islandNfts = () => (_inft ??= makeIslandNfts({ CFG, chains, lc, rpcFanout, cached }));
 let _owners; const owners = () => (_owners ??= makeOwners({ chains, STATIC, getCollection, lc, getDyn: listedCol, listDyn: listedCols }));
 let _solmeta; const solMeta = () => (_solmeta ??= makeSolMeta({ CFG }));
@@ -514,6 +516,7 @@ async function handle(req, env, url, ctx) {
   { const a = await lzLegs()(req, env, url, p, M); if (a !== undefined) return a; }
   { const a = await activity().handle(req, env, url, p, M, ctx); if (a !== undefined) return a; }
   { const n = await islandNfts()(req, env, url, p, M, ctx); if (n !== undefined) return n; }
+  { const n = await perps()(req, env, url, p, M); if (n !== undefined) return n; }
   // Live owners per static collection, built by the */5 cron (src/owners.js). 404 = not built / too old: the browser reads chain itself.
   if (M === 'GET' && p[0] === 'owners' && p.length === 2) {
     const snap = await owners().get(env, p[1]); if (!snap) bad('no owner snapshot', 404);

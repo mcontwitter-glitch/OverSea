@@ -12,7 +12,7 @@ import { listSupport, sellBtnState, sellBtnHtml } from './sellui';
 import { btcAny } from './btcbridgeflag';
 import './style.css';
 import CFG from '../config/collections.json';
-import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient } from './wallet';
+import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient, openConnect } from './wallet';
 import { navHtml, bindNav, soon, media , usdRates, type UsdRates, mcapFromFloor, mcapStatHtml, priceInEth, usdTitle } from './shell';
 import { nftNameHtml, nftTitle } from './nftname';
 import { anyOffersLive, loadOffers, offerStatHtml, bestOfferOn, myOpenOffers, openMakeOffer, openAccept, openCancel, offerUsd, type OffersPayload, type Offer } from './offers';
@@ -73,6 +73,8 @@ let vview: VaultView | null = null; // on-chain RevShareVault claim card (only w
 document.title = `${COL.name} · MultiSea`;
 const $ = (s: string, r: ParentNode = document) => r.querySelector(s) as HTMLElement;
 const esc = (s: any) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
+const PERPS_ON = COL.slug === 'multi-islands'; // Perps tab: Island's page only
+const LOCK_SVG = '<svg class="lk" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path fill="currentColor" d="M8 1a3.5 3.5 0 0 0-3.5 3.5V6H4a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1h-.5V4.5A3.5 3.5 0 0 0 8 1Zm-2 3.5a2 2 0 1 1 4 0V6H6V4.5Z"/></svg>';
 const short = (a?: string) => (a ? a.slice(0, 6) + '…' + a.slice(-4) : '-');
 const logo = (k: string, cls = 'cl') => `<img class="${cls}" src="/logos/${k}.svg" alt="${esc(chains[k]?.name)}" title="${esc(chains[k]?.name)}">`;
 const fmt = (n: number | null | undefined, d = 4) => (n == null || isNaN(n) ? '-' : n >= 1000 ? n.toLocaleString(undefined, { maximumFractionDigits: 0 }) : (+n.toFixed(d)).toString());
@@ -449,8 +451,8 @@ function header() {
   </div>
   <div class="descrow"><div class="descmore${descOpen ? ' open' : ''}"><p class="desc">${esc(ovr.description || COL.description)}</p>${(ovr.description || COL.description) ? `<button type="button" class="desctog" data-act="descmore" hidden>${descOpen ? 'Read less' : 'Read more'}</button>` : ''}</div><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] || (DYN && dynCanBridge()) ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>
   ${rsOpen ? vaultCardHtml(vview, rsCfg, !!wallet.address) : ''}
-  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button>${DYN && (!dynCanBridge() || dynBridgeOff) ? '' : `<button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button>`}</div>
-  <div class="chips"><button class="chip allchip ${st.chains.size ? '' : 'on'}" data-chain="">All <em>${(DYN && COL.supply ? COL.supply : items.length).toLocaleString()}</em></button>${deployedChains.map(c => `<button class="chip ${st.chains.has(c) ? 'on' : ''}" data-chain="${c}">${logo(c)}${chains[c].name}${(DYN ? ownersLiveAt && pc[c] : pc[c]) || c === 'bitcoin' ? ` <em>${chipCount(c).toLocaleString()}</em>` : ''}${c === 'bitcoin' && pc[c]?.floorSats ? ` <span class="chfl">floor ${ordKit!.D.fmtBtc(pc[c].floorSats)} · ${ordKit!.D.fmtSats(pc[c].floorSats)}${btcUsdR ? ' · ' + ordKit!.D.fmtUsd(pc[c].floorSats, btcUsdR) : ''}</span>` : ''}${chains[c].note ? ' <i class="need">' + esc(chains[c].note) + '</i>' : ''}</button>`).join('')}${btcSoonChip()}</div>`;
+  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button>${DYN && (!dynCanBridge() || dynBridgeOff) ? '' : `<button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button>`}${PERPS_ON ? `<button data-tab="perps" class="${st.tab === 'perps' ? 'on' : ''}">Perps ${LOCK_SVG}</button>` : ''}</div>
+  <div class="chips"${st.tab === 'perps' ? ' style="display:none"' : ''}><button class="chip allchip ${st.chains.size ? '' : 'on'}" data-chain="">All <em>${(DYN && COL.supply ? COL.supply : items.length).toLocaleString()}</em></button>${deployedChains.map(c => `<button class="chip ${st.chains.has(c) ? 'on' : ''}" data-chain="${c}">${logo(c)}${chains[c].name}${(DYN ? ownersLiveAt && pc[c] : pc[c]) || c === 'bitcoin' ? ` <em>${chipCount(c).toLocaleString()}</em>` : ''}${c === 'bitcoin' && pc[c]?.floorSats ? ` <span class="chfl">floor ${ordKit!.D.fmtBtc(pc[c].floorSats)} · ${ordKit!.D.fmtSats(pc[c].floorSats)}${btcUsdR ? ' · ' + ordKit!.D.fmtUsd(pc[c].floorSats, btcUsdR) : ''}</span>` : ''}${chains[c].note ? ' <i class="need">' + esc(chains[c].note) + '</i>' : ''}</button>`).join('')}${btcSoonChip()}</div>`;
 }
 
 const mobMq = matchMedia('(max-width:640px)'); const isMob = () => mobMq.matches;
@@ -687,12 +689,14 @@ function syncDescToggle() {
 }
 
 function render() {
+  if (PERPS_ON && st.tab === 'perps' && perps.s === 'open' && perpsEl?.isConnected) return; // re-attaching the app frame would reload it
   const y = window.scrollY;
   app.innerHTML = `${navHtml()}
-  ${header()}<div class="content">${st.tab === 'items' ? (soonOn ? btcSoonView() : itemsView()) : st.tab === 'activity' ? activityView() : st.tab === 'holders' ? holdersView() : st.tab === 'bridge' ? '<div id="bridgebox"></div>' : chainsView()}</div>`;
+  ${header()}<div class="content">${st.tab === 'items' ? (soonOn ? btcSoonView() : itemsView()) : st.tab === 'activity' ? activityView() : st.tab === 'holders' ? holdersView() : st.tab === 'bridge' ? '<div id="bridgebox"></div>' : st.tab === 'perps' && PERPS_ON ? '<div id="perpsbox"></div>' : chainsView()}</div>`;
   window.scrollTo(0, y);
   applyBridgeFlag(); syncDescToggle(); if (st.tab === 'items') { fwFill(); iwFill(); }
   const on = document.querySelector<HTMLElement>('.chips .chip.on'); if (on) { const r = on.parentElement!; r.scrollLeft = on.offsetLeft - r.offsetLeft - 12; }
+  if (st.tab === 'perps' && PERPS_ON) { const box = document.getElementById('perpsbox')!; perpsEl ??= document.createElement('div'); box.replaceWith(perpsEl); paintPerps(); return; }
   if (st.tab === 'bridge') { const box = document.getElementById('bridgebox')!;
     // Mounted once, then the same element is re-attached: the many async render() calls on this page must not wipe an
     // in-flight bridge / Deliver status or restart its polling.
@@ -703,12 +707,47 @@ function render() {
       if (on) import('./bridgekit').then(b => b.mountBridge(lz, { slug: COL.slug }));
       if (g) import('./btcbridgeui').then(u => u.mountBtcPanel(btc, g, COL.name)); }); }
 }
+// Perps tab (Island's only): holders only. The wallet signs a plain message (no transaction), the worker checks the wallet holds an Island on
+// any chain, and only then hands back a short-lived link to the app (served by the worker, not by this site). The iframe element is kept
+// and re-attached so the many async render() calls never reload the app.
+type PerpsSt = { s: 'wallet' | 'checking' | 'err' | 'holders' | 'open'; url?: string; msg?: string; addr?: string };
+let perps: PerpsSt = { s: 'wallet' }; let perpsEl: HTMLElement | null = null; let perpsRun = 0;
+function perpsHtml() {
+  const card = (h: string, p: string, btn = '') => `<div class="pcard"><h3>${h}</h3><p>${p}</p>${btn}</div>`;
+  if (perps.s === 'checking') return card('Perps', '<span class="spin"></span>Checking your wallet for an Island. Sign the message in your wallet if asked. It is not a transaction and costs no gas.');
+  if (perps.s === 'holders') return card('Holders only', 'Perps is for Island holders. This wallet does not hold an Island on any chain.', '<button class="obtn big" data-act="perpsbuy">Buy an Island</button>');
+  if (perps.s === 'err') return card('Perps', esc(perps.msg || 'Could not unlock Perps.'), '<button class="obtn" data-act="perpsgo">Try again</button>');
+  return card('Perps · holders only', 'Connect your wallet to check for an Island.', '<button class="obtn big" data-act="perpsconnect">Connect wallet</button>');
+}
+function paintPerps() {
+  if (!perpsEl) return;
+  if (perps.s === 'open') { if (!perpsEl.querySelector('iframe')) perpsEl.innerHTML = `<iframe class="perpsframe" title="Perps Alchemy" src="${esc(perps.url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals" allow="clipboard-write" referrerpolicy="no-referrer"></iframe>`; return; }
+  perpsEl.innerHTML = perpsHtml();
+}
+async function perpsStart() {
+  if (!PERPS_ON) return;
+  const me = wallet.address?.toLowerCase();
+  if ((perps.s === 'open' || perps.s === 'checking') && perps.addr === me) return;
+  const run = ++perpsRun; perpsEl?.querySelector('iframe')?.remove();
+  if (!me) { perps = { s: 'wallet' }; paintPerps(); return; }
+  perps = { s: 'checking', addr: me }; paintPerps();
+  try {
+    const { api } = await import('./auth');
+    const j = await api('/perps/token', { method: 'POST', body: {}, auth: true, statement: 'Unlock Perps for Island holders. This is a signature only: no transaction, no gas.' });
+    if (run !== perpsRun) return; perps = { s: 'open', url: j.url, addr: me };
+  } catch (e: any) {
+    if (run !== perpsRun) return; const m = String(e?.shortMessage || e?.message || e || '');
+    perps = /^holders only/i.test(m) ? { s: 'holders', addr: me } : { s: 'err', msg: /reject|denied|cancel/i.test(m) ? 'Signature cancelled. Sign the message to unlock Perps.' : m, addr: me };
+  }
+  if (st.tab === 'perps') paintPerps();
+}
+if (PERPS_ON) onWallet(() => { if (st.tab === 'perps') perpsStart(); else if (perps.addr !== wallet.address?.toLowerCase()) { perpsRun++; perps = { s: 'wallet' }; perpsEl?.replaceChildren(); } });
 let bridgeEl: HTMLElement | null = null;
 
 app.addEventListener('click', e => {
   const t = e.target as HTMLElement;
   if (t.closest('a.ulink')) { e.stopPropagation(); return; } // profile link: plain navigation
-  const tab = t.closest('[data-tab]') as HTMLElement; if (tab) { st.tab = tab.dataset.tab!; if (st.tab === 'activity') loadActivity(); render(); return; }
+  const tab = t.closest('[data-tab]') as HTMLElement; if (tab) { st.tab = tab.dataset.tab!; if (st.tab === 'activity') loadActivity(); render(); if (st.tab === 'perps') perpsStart(); return; }
   if (t.closest('[data-btcsoon]')) { soonOn = !soonOn; if (soonOn) st.chains.clear(); render(); return; }
   const chip = t.closest('[data-chain]') as HTMLElement; if (chip) { soonOn = false; const c = chip.dataset.chain!;
     // Chips are single-select (one chain, or All); multi-chain picks stay in the sidebar checkboxes. A union of BNB + Bitcoin read as a leak on mobile.
@@ -727,6 +766,9 @@ app.addEventListener('click', e => {
     if (wrap) { wrap.classList.toggle('open', descOpen); act.textContent = descOpen ? 'Read less' : 'Read more'; }
     return;
   }
+  if (act?.dataset.act === 'perpsconnect') { openConnect(); return; }
+  if (act?.dataset.act === 'perpsgo') { perps = { s: 'wallet' }; perpsStart(); return; }
+  if (act?.dataset.act === 'perpsbuy') { st.tab = 'items'; render(); window.scrollTo(0, 0); return; }
   if (act?.dataset.act === 'edit') { openEdit({ slug: COL.slug, name: COL.name, description: ovr.description || COL.description, ...ovr }, c => { ovr = DYN ? { ...ovr, ...c } : c; render(); }); return; }
   if (act?.dataset.act === 'makeoffer') { openMakeOffer({ slug: COL.slug, name: COL.name, deployments: COL.deployments }, () => { loadOfferData().then(() => render()); }); return; }
   if (act?.dataset.act === 'rsvtoggle') { rsOpen = !rsOpen; render(); return; }
@@ -787,4 +829,4 @@ onWallet(() => { if (rsCfg?.vaults) loadVaults(); });
 import('./dropstats').then(D => D.primaryVolume(COL.deployments)).then(p => { if (p) { primVol = p; render(); } }).catch(() => {});
 loadOrdinals();
 if (params.get('item')) modal(+params.get('item')!);
-if (params.get('tab')) { st.tab = params.get('tab')!; if (st.tab === 'activity') loadActivity(); render(); }
+if (params.get('tab')) { st.tab = params.get('tab')!; if (st.tab === 'perps' && !PERPS_ON) st.tab = 'items'; if (st.tab === 'activity') loadActivity(); render(); if (st.tab === 'perps') perpsStart(); }
