@@ -115,23 +115,6 @@
  "pausedChains": {
   "apechain": "ApeChain has paused bridges"
  },
- "bridgeDisabled": [
-  "claymons-dd97cd"
- ],
- "bridgeActivate": {
-  "claymons-dd97cd": {
-   "name": "Claymons",
-   "owner": "0x76Ad4178E6873C7308FCC477001562Ca568C3D6d",
-   "escrow": "0x33a90080853B50049354657b0152632229b299Ae",
-   "validator": "0x721C008fdff27BF06E7E123956E2Fe03B63342e3",
-   "listId": 98,
-   "listType": 1,
-   "chain": "robinhood",
-   "ruleset": "Whitelist",
-   "toolUrl": "https://developers.apptokens.com/modification",
-   "toolLabel": "Transfer Lists"
-  }
- },
  "_factoryV4": "factoryV4: MultiSeaFactoryV4 (wire() writes LayerZero Labs + Horizen, 2 required). Recorded Dec 5, 2026 after on-chain verification. New listings, prepays and the worker pipeline use it; `factory` and priorFactories still resolve existing listings. ApeChain stays null until it restarts and V4 is deployed there. dvns/endpoint: the 2-of-2 check (worker + bridge page).",
  "solanaMirrors": {
   "_note": "Solana as a bridge mirror chain (MultiSeaFactoryV5 + MultiSeaSolanaGateway). Recorded Dec 6, 2026 after on-chain verification of the 10 V5 steps and Solana set_gateway + nonce links on Ethereum, Base, BNB and Robinhood. ApeChain stays null until it restarts and V5 is deployed there. Addresses: config/bridgev5-deployed.json.",
