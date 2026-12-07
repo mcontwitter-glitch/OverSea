@@ -1,0 +1,1 @@
+import{n as e}from"./address-Cf33i6vY.js";async function t(t,n){return await t({method:`eth_getStorageAt`,params:[e(n.address),n.position,n.blockTag??`latest`]})}export{t};

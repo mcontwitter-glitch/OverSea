@@ -1,1 +1,0 @@
-export{n as autoNames,a as invalidateProfiles}from"./names-Cwu7zb47.js";

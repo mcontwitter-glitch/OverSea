@@ -1,0 +1,1 @@
+export{t as decimals}from"./decimals-Buwm-DkF.js";
