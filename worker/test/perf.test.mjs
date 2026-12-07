@@ -1,7 +1,7 @@
 // Perf helpers: hedged RPC, owner multicall codec + snapshot, rpc read cache, edge TTLs. Run: node --test test/perf.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rpcRace } from '../src/rpcrace.js';
+import { rpcRace, RPC_UA } from '../src/rpcrace.js';
 import { encodeOwnerOfBatch, decodeAggregate3, ownersOnChain, packOwners, makeOwners } from '../src/owners.js';
 import { rpcCacheTtl, rpcCacheKey } from '../src/rpccache.js';
 import { edgeTtl } from '../src/flood.js';
@@ -34,6 +34,15 @@ test('rpcRace moves on immediately after an error / rate limit and fails after a
 test('rpcRace times out a hung RPC', async () => {
   const plan = { a: { ms: 10_000, res: { result: 'never' } } };
   const t = Date.now(); await assert.rejects(rpcRace(['a'], {}, { hedgeMs: 50, timeoutMs: 150, rounds: 1, fetchImpl: stub(plan) }), /timeout/); assert.ok(Date.now() - t < 1000);
+});
+
+test('rpcRace sends a User-Agent so Cloudflare-fronted RPCs (Robinhood official, drpc) do not 403', async () => {
+  let headers;
+  const fetchImpl = async (_u, init) => { headers = init.headers; return json({ result: 'ok' }); };
+  const out = await rpcRace(['https://rpc.example'], { method: 'eth_blockNumber' }, { fetchImpl });
+  assert.equal(out.result, 'ok');
+  assert.equal(headers['user-agent'], RPC_UA);
+  assert.match(headers['user-agent'], /MultiSea/);
 });
 
 test('aggregate3 ownerOf calldata matches viem; result decoding matches viem encoding', () => {

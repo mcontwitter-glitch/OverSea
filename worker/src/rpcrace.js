@@ -2,7 +2,10 @@
 // `hedgeMs` (or fails) start the next one; the first good answer wins and the others are aborted.
 // Each attempt has its own timeout. Up to `rounds` passes over the list.
 // A JSON-RPC rate-limit / internal / capacity error counts as a failure so the next URL is tried.
+// Send a UA: several public RPCs (Robinhood's official endpoint, drpc.org, rpc.apechain.com, nodeflare)
+// answer 403/1010 to an empty or Cloudflare-Workers User-Agent. Official Robinhood also 429s Worker egress.
 export const RPC_HEDGE_MS = 400, RPC_TIMEOUT_MS = 3000;
+export const RPC_UA = 'Mozilla/5.0 (compatible; MultiSea/1.0; +https://multisea.io)';
 export const isRpcBusy = out => (Array.isArray(out) ? out : [out]).some(x => x?.error && (x.error.code === -32005 || x.error.code === -32603 || /rate|limit|capacity|timeout|unavailable/i.test(x.error.message || '')));
 
 export function rpcRace(urls, payload, { hedgeMs = RPC_HEDGE_MS, timeoutMs = RPC_TIMEOUT_MS, rounds = 2, fetchImpl = fetch } = {}) {
@@ -19,7 +22,7 @@ export function rpcRace(urls, payload, { hedgeMs = RPC_HEDGE_MS, timeoutMs = RPC
       const u = queue[next++]; running++;
       const ac = new AbortController(); ctrls.add(ac);
       const to = setTimeout(() => ac.abort(), timeoutMs);
-      fetchImpl(u, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: ac.signal })
+      fetchImpl(u, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': RPC_UA }, body, signal: ac.signal })
         .then(async r => {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           const out = await r.json();
