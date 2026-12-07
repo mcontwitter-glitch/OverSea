@@ -17,6 +17,8 @@ import { navHtml, bindNav, soon, media , usdRates, type UsdRates, mcapFromFloor,
 import { nftNameHtml, nftTitle } from './nftname';
 import { anyOffersLive, loadOffers, offerStatHtml, bestOfferOn, myOpenOffers, openMakeOffer, openAccept, openCancel, offerUsd, type OffersPayload, type Offer } from './offers';
 import { openEdit, linksHtml } from './edit';
+import { sol, onSol, shortSol, signSolMessage } from './solconnect';
+import { openSolConnect } from './solmenu';
 import { openFounder, isFounder, founderBtn } from './founder';
 import { revshareBadgeHtml, loadRevshareConfig, type RsConfig } from './rsbadge';
 import { vaultCardHtml, loadVaultView, runVaultClaim, type VaultView } from './rsvault';
@@ -710,23 +712,49 @@ function render() {
 // Perps tab (Island's only): holders only. The wallet signs a plain message (no transaction), the worker checks the wallet holds an Island on
 // any chain, and only then hands back a short-lived link to the app (served by the worker, not by this site). The iframe element is kept
 // and re-attached so the many async render() calls never reload the app.
-type PerpsSt = { s: 'wallet' | 'checking' | 'err' | 'holders' | 'open'; url?: string; msg?: string; addr?: string };
+type PerpsSt = { s: 'wallet' | 'checking' | 'err' | 'holders' | 'open'; url?: string; msg?: string; addr?: string; kind?: 'sol' };
 let perps: PerpsSt = { s: 'wallet' }; let perpsEl: HTMLElement | null = null; let perpsRun = 0;
 function perpsHtml() {
   const card = (h: string, p: string, btn = '') => `<div class="pcard"><h3>${h}</h3><p>${p}</p>${btn}</div>`;
   if (perps.s === 'checking') return card('Perps', '<span class="spin"></span>Checking your wallet for an Island. Sign the message in your wallet if asked. It is not a transaction and costs no gas.');
   if (perps.s === 'holders') return card('Holders only', 'Perps is for Island holders. This wallet does not hold an Island on any chain.', '<button class="obtn big" data-act="perpsbuy">Buy an Island</button>');
   if (perps.s === 'err') return card('Perps', esc(perps.msg || 'Could not unlock Perps.'), '<button class="obtn" data-act="perpsgo">Try again</button>');
-  return card('Perps · holders only', 'Connect your wallet to check for an Island.', '<button class="obtn big" data-act="perpsconnect">Connect wallet</button>');
+  return card('Perps · holders only', 'Connect your wallet to check for an Island. Islands on Solana count too.', `<div class="pbtns"><button class="obtn big" data-act="perpsconnect">Connect wallet</button><button class="obtn big" data-act="perpssol">${sol.address ? `Sign in with ${esc(shortSol(sol.address))}` : 'Use a Solana wallet'}</button></div>`);
 }
 function paintPerps() {
   if (!perpsEl) return;
   if (perps.s === 'open') { if (!perpsEl.querySelector('iframe')) perpsEl.innerHTML = `<iframe class="perpsframe" title="Perps Alchemy" src="${esc(perps.url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals" allow="clipboard-write" referrerpolicy="no-referrer"></iframe>`; return; }
   perpsEl.innerHTML = perpsHtml();
 }
+const perpsSolLive = () => perps.kind === 'sol' && !!sol.address && perps.addr === sol.address && (perps.s === 'open' || perps.s === 'checking');
+let perpsSolWant = 0; // when the user asked for the Solana option and the connect window is open
+// Solana wallet: the worker issues a message (domain + one-time nonce), the wallet signs it (no transaction), the worker checks the wallet owns an Island on Solana.
+async function perpsStartSol() {
+  if (!PERPS_ON) return;
+  const me = sol.address;
+  if (!me) { perpsSolWant = Date.now(); openSolConnect(); return; }
+  if (perpsSolLive()) return;
+  const run = ++perpsRun; perpsEl?.querySelector('iframe')?.remove();
+  perps = { s: 'checking', addr: me, kind: 'sol' }; paintPerps();
+  try {
+    const post = async (path: string, body: any) => {
+      const r = await fetch(API + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`); return j;
+    };
+    const n = await post('/perps/sol/nonce', { address: me });
+    const sig = await signSolMessage(n.message);
+    const j = await post('/perps/sol/token', { address: me, nonce: n.nonce, signature: btoa(String.fromCharCode(...sig)) });
+    if (run !== perpsRun) return; perps = { s: 'open', url: j.url, addr: me, kind: 'sol' };
+  } catch (e: any) {
+    if (run !== perpsRun) return; const m = String(e?.shortMessage || e?.message || e || '');
+    perps = /^holders only/i.test(m) ? { s: 'holders', addr: me, kind: 'sol' } : { s: 'err', msg: /reject|denied|cancel/i.test(m) || e?.code === 4001 ? 'Signature cancelled. Sign the message to unlock Perps.' : m, addr: me, kind: 'sol' };
+  }
+  if (st.tab === 'perps') paintPerps();
+}
 async function perpsStart() {
   if (!PERPS_ON) return;
   const me = wallet.address?.toLowerCase();
+  if (perpsSolLive()) return; // a Solana sign-in is open or in progress: an EVM wallet event does not replace it
   if ((perps.s === 'open' || perps.s === 'checking') && perps.addr === me) return;
   const run = ++perpsRun; perpsEl?.querySelector('iframe')?.remove();
   if (!me) { perps = { s: 'wallet' }; paintPerps(); return; }
@@ -741,7 +769,11 @@ async function perpsStart() {
   }
   if (st.tab === 'perps') paintPerps();
 }
-if (PERPS_ON) onWallet(() => { if (st.tab === 'perps') perpsStart(); else if (perps.addr !== wallet.address?.toLowerCase()) { perpsRun++; perps = { s: 'wallet' }; perpsEl?.replaceChildren(); } });
+if (PERPS_ON) onWallet(() => { if (perpsSolLive()) return; if (st.tab === 'perps') perpsStart(); else if (perps.addr !== wallet.address?.toLowerCase()) { perpsRun++; perps = { s: 'wallet' }; perpsEl?.replaceChildren(); } });
+if (PERPS_ON) onSol(() => {
+  if (perps.kind === 'sol' && perps.addr !== sol.address) { perpsRun++; perps = { s: 'wallet' }; perpsEl?.replaceChildren(); if (st.tab === 'perps') paintPerps(); return; } // Solana wallet switched or disconnected
+  if (perpsSolWant && Date.now() - perpsSolWant < 5 * 60e3 && sol.address && st.tab === 'perps') { perpsSolWant = 0; perpsStartSol(); }
+});
 let bridgeEl: HTMLElement | null = null;
 
 app.addEventListener('click', e => {
@@ -767,7 +799,8 @@ app.addEventListener('click', e => {
     return;
   }
   if (act?.dataset.act === 'perpsconnect') { openConnect(); return; }
-  if (act?.dataset.act === 'perpsgo') { perps = { s: 'wallet' }; perpsStart(); return; }
+  if (act?.dataset.act === 'perpssol') { perpsStartSol(); return; }
+  if (act?.dataset.act === 'perpsgo') { const k = perps.kind; perps = { s: 'wallet' }; k === 'sol' ? perpsStartSol() : perpsStart(); return; }
   if (act?.dataset.act === 'perpsbuy') { st.tab = 'items'; render(); window.scrollTo(0, 0); return; }
   if (act?.dataset.act === 'edit') { openEdit({ slug: COL.slug, name: COL.name, description: ovr.description || COL.description, ...ovr }, c => { ovr = DYN ? { ...ovr, ...c } : c; render(); }); return; }
   if (act?.dataset.act === 'makeoffer') { openMakeOffer({ slug: COL.slug, name: COL.name, deployments: COL.deployments }, () => { loadOfferData().then(() => render()); }); return; }
