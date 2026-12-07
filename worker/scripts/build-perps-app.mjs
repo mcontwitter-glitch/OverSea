@@ -12,6 +12,10 @@
 //     after the plays-only CSS. A SCAN button in the plays card header calls
 //     _pfdMultiPicksMaybeFetch(true) for a fresh Hyperliquid scan; the 5-minute
 //     auto cycle is unchanged.
+//  4) Freeze fix: upstream's "read strip" MutationObserver (attribute class) calls classList.remove('rs-collapsed') on every
+//     change when the viewport is wider than 720px. Removing a class that is not there still queues a mutation record, so the
+//     observer re-triggered itself forever and the tab froze as soon as the strip's class changed (desktop). Only remove it
+//     when it is present.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -109,6 +113,10 @@ mustReplace(OLD_MTF, NEW_MTF, 'MTF fetch function');
 mustReplace('Loading multi-timeframe data (~10s)…', 'Loading multi-timeframe data…', 'MTF loading copy');
 
 mustReplace('<head>', '<head>\n<script>window.__MS_PLAYS_ONLY=1;</script>', '<head> flag');
+mustReplace(
+  "if (!isMobile()) { el.classList.remove('rs-collapsed'); return; }",
+  "if (!isMobile()) { if (el.classList.contains('rs-collapsed')) el.classList.remove('rs-collapsed'); return; }",
+  'read-strip observer self-trigger loop');
 
 const guards = [
   'async function startLiveFeed() {',
