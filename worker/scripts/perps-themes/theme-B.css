@@ -118,3 +118,79 @@ html, body, #ms-plays-root, #ms-plays-root .pfd-panel, #bigfoot-5-picks {
   background: linear-gradient(135deg, #1f6fd8 0%, #2684ce 45%, #45bdfa 100%) !important;
   color: #ffffff !important;
 }
+
+/* SCAN button — compact control in the plays card header (390px must not overlap title/meta). */
+#ms-plays-root .pfd-picks-header {
+  display: flex !important;
+  flex-direction: column !important;
+  flex-wrap: nowrap !important;
+  align-items: stretch !important;
+  justify-content: flex-start !important;
+  gap: 8px !important;
+  min-width: 0 !important;
+}
+#ms-plays-root .pfd-picks-title {
+  width: 100%;
+  min-width: 0 !important;
+  overflow-wrap: anywhere;
+}
+#ms-plays-root .ms-scan-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+#ms-plays-root .ms-scan-row .pfd-picks-subtitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+#ms-plays-root #ms-scan-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 10px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid #45bdfa88;
+  background: linear-gradient(135deg, #1f6fd8 0%, #2684ce 45%, #45bdfa 100%);
+  color: #ffffff;
+  font-family: Inter, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: 0 0 10px rgba(69, 189, 250, 0.35);
+  -webkit-tap-highlight-color: transparent;
+}
+#ms-plays-root #ms-scan-btn:hover {
+  filter: brightness(1.08);
+}
+#ms-plays-root #ms-scan-btn:disabled,
+#ms-plays-root #ms-scan-btn.is-loading,
+#ms-plays-root #ms-scan-btn[aria-busy="true"] {
+  opacity: 0.7;
+  cursor: default;
+  pointer-events: none;
+  filter: none;
+}
+#ms-plays-root #ms-scan-btn .ms-scan-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  transform-origin: 50% 50%;
+}
+#ms-plays-root #ms-scan-btn.is-loading .ms-scan-icon,
+#ms-plays-root #ms-scan-btn[aria-busy="true"] .ms-scan-icon {
+  animation: ms-scan-spin 0.7s linear infinite;
+}
+@keyframes ms-scan-spin {
+  to { transform: rotate(360deg); }
+}

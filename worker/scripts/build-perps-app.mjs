@@ -9,7 +9,9 @@
 //     floating mascot, stock lineup, and other app sections are hidden. Boot fetches that only
 //     feed those hidden sections are skipped.
 //  3) Theme B: MultiSea blue-cyan gradient accents (scripts/perps-themes/theme-B.css), injected
-//     after the plays-only CSS.
+//     after the plays-only CSS. A SCAN button in the plays card header calls
+//     _pfdMultiPicksMaybeFetch(true) for a fresh Hyperliquid scan; the 5-minute
+//     auto cycle is unchanged.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -220,11 +222,64 @@ const BOOT = `
     return h;
   }
 
+  var scanning = false;
+
+  function setScanBusy(btn, busy) {
+    if (!btn) return;
+    btn.disabled = !!busy;
+    btn.setAttribute('aria-busy', busy ? 'true' : 'false');
+    if (busy) btn.classList.add('is-loading');
+    else btn.classList.remove('is-loading');
+  }
+
+  function mountScanBtn(h) {
+    var header = h.querySelector('.pfd-picks-header');
+    if (!header) return;
+    var existing = header.querySelector('#ms-scan-btn');
+    if (existing) { setScanBusy(existing, scanning); return; }
+    var sub = header.querySelector('.pfd-picks-subtitle');
+    var row = header.querySelector('.ms-scan-row');
+    if (!row) {
+      row = document.createElement('div');
+      row.className = 'ms-scan-row';
+      header.appendChild(row);
+    }
+    if (sub && sub.parentElement !== row) row.appendChild(sub);
+    var btn = document.createElement('button');
+    btn.id = 'ms-scan-btn';
+    btn.type = 'button';
+    btn.setAttribute('aria-label', 'Scan');
+    btn.innerHTML = '<svg class="ms-scan-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7"/><polyline points="21 3 21 9 15 9"/></svg><span class="ms-scan-label">SCAN</span>';
+    btn.addEventListener('click', onScan);
+    row.appendChild(btn);
+    setScanBusy(btn, scanning);
+  }
+
+  function onScan(ev) {
+    if (ev) ev.preventDefault();
+    if (scanning) return;
+    var btn = document.getElementById('ms-scan-btn');
+    if (btn && btn.disabled) return;
+    scanning = true;
+    setScanBusy(btn, true);
+    var p = (typeof _pfdMultiPicksMaybeFetch === 'function')
+      ? _pfdMultiPicksMaybeFetch(true)
+      : Promise.resolve();
+    Promise.resolve(p).then(function () {
+      scanning = false;
+      paint();
+    }, function () {
+      scanning = false;
+      paint();
+    });
+  }
+
   function paint() {
     var h = host();
     if (typeof _pfdMultiPicksRender !== 'function') return false;
     h.querySelectorAll('.pfd-picks-updated').forEach(function (n) { n.remove(); });
     _pfdMultiPicksRender(h);
+    mountScanBtn(h);
     return true;
   }
 
@@ -265,6 +320,7 @@ const checks = [
   ['mtf-parallel', html.includes('var k = 0, conc = 8;')],
   ['guards', html.includes('if (window.__MS_PLAYS_ONLY) return')],
   ['theme-B', html.includes('id="ms-theme-B"') && html.includes('linear-gradient(135deg, #1f6fd8')],
+  ['scan-btn', html.includes("btn.id = 'ms-scan-btn'") && html.includes('>SCAN</span>') && html.includes('_pfdMultiPicksMaybeFetch(true)')],
 ];
 const failed = checks.filter(([, ok]) => !ok).map(([n]) => n);
 if (failed.length) { console.error('plays-only or MTF patch missing: ' + failed.join(', ')); process.exit(1); }
