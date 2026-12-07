@@ -2,7 +2,7 @@
 import { createSiweMessage } from 'viem/siwe';
 import { getAddress } from 'viem';
 import { wallet, API, openConnect, ensureAccount, unauthorized } from './wallet';
-import { SIGN_DENIED } from './walletauth';
+import { SIGN_DENIED, POPUP_BLOCKED, isPopupBlocked } from './walletauth';
 export { SIGN_DENIED };
 const KEY = 'multisea-session';
 type Sess = { token: string; address: string; isAdmin: boolean; isFee?: boolean; exp: number };
@@ -24,7 +24,7 @@ export async function signIn(statement = 'Sign in to MultiSea', resources?: stri
   // personal_sign for an account it has not authorized with 4100 "The requested account and/or method has not been authorized by the user".
   const was = wallet.address.toLowerCase();
   let acct: string;
-  try { acct = await ensureAccount(); } catch (e: any) { throw unauthorized(e) ? Object.assign(new Error(SIGN_DENIED), { code: 4100 }) : e; }
+  try { acct = await ensureAccount(); } catch (e: any) { throw unauthorized(e) ? Object.assign(new Error(SIGN_DENIED), { code: 4100 }) : isPopupBlocked(e) ? new Error(POPUP_BLOCKED) : e; }
   if (acct.toLowerCase() !== was) throw new Error(`Your wallet is now on ${short(acct)}, not ${short(was)}. Try again to sign in with the account you have selected.`);
   const rawCid = await wallet.provider.request({ method: 'eth_chainId' }).catch(() => 1);
   const chainId = Number(rawCid) || 1;
@@ -33,6 +33,7 @@ export async function signIn(statement = 'Sign in to MultiSea', resources?: stri
   let signature: string;
   try { signature = await sign(); }
   catch (e: any) {
+    if (isPopupBlocked(e)) throw new Error(POPUP_BLOCKED);
     if (!unauthorized(e)) throw e;
     // The account is known but the method/account was not granted yet: ask for permission once, then retry the same signature.
     try { await wallet.provider.request({ method: 'wallet_requestPermissions', params: [{ eth_accounts: {} }] }); } catch (e2: any) { if (isReject(e2)) throw e2; }

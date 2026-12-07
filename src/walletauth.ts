@@ -13,6 +13,9 @@ export function unauthorized(e: any): boolean {
 }
 /** Shown when the wallet answers 4100 to a sign-in (locked wallet, or this account is not connected to the site). */
 export const SIGN_DENIED = "Your wallet didn't approve the sign-in. Unlock it, make sure this account is connected to multisea.io, and try again.";
+/** The Coinbase Wallet SDK opens a pop-up window; browsers block it when it is not started by a tap. */
+export const POPUP_BLOCKED = 'Your browser blocked the Coinbase Wallet window. Tap Try again, and allow the pop-up if asked.';
+export const isPopupBlocked = (e: any) => /pop.?up window failed to open/i.test(String(e?.shortMessage || e?.message || e || ''));
 export const authHint = (chainName?: string) =>
   chainName
     ? `Approve this site for your wallet account and ${chainName} network, then try again`

@@ -3,11 +3,12 @@ import { createWalletClient, createPublicClient, custom, http, fallback, defineC
 import CFG from '../config/collections.json';
 import APP from '../config/app.json';
 import { embeddedConfigured } from './embedded';
-import { unauthorized, authHint, unlockAccount, switchOrAddChain } from './walletauth';
+import { unauthorized, authHint, unlockAccount, switchOrAddChain, POPUP_BLOCKED } from './walletauth';
 export { unauthorized, authHint };
 import { sol } from './solconnect';
 import { solConnectSection, bindSolConnectSection, solMenuBlock, openSolMenu, initSol } from './solmenu';
 import { nftNameHtml, nftTitle } from './nftname';
+import { CBW_RDNS, CBW_NAME, offerCoinbaseSdk, preloadCoinbase } from './coinbase';
 
 type P6963 = { info: { uuid: string; name: string; icon: string; rdns: string }; provider: any };
 type ChainCfg = { rpcs?: string[]; name: string; chainId: number; rpc: string; native: string; openseaSlug: string | null; explorer: string };
@@ -93,20 +94,34 @@ export function overlay(html: string) {
   document.body.appendChild(m); return m;
 }
 
+function useCoinbase(p: any, address: string) {
+  wallet.address = address; wallet.provider = p; wallet.name = CBW_NAME; localStorage.setItem(LAST, CBW_RDNS);
+  p.on?.('accountsChanged', (a: string[]) => { wallet.address = a?.[0] || null; emit(); });
+  p.on?.('disconnect', () => { if (wallet.provider === p) { wallet.address = null; wallet.provider = null; localStorage.removeItem(LAST); emit(); } });
+}
+// Coinbase Wallet (SDK) restore: the page may reload while the wallet app is open (mobile), so reconnect silently from the SDK's stored session.
+if (localStorage.getItem(LAST) === CBW_RDNS) {
+  import('./coinbase').then(async m => {
+    const p = await m.coinbaseProvider();
+    const a: string[] = await p.request({ method: 'eth_accounts' });
+    if (a?.[0] && !wallet.address) { useCoinbase(p, a[0]); emit(); } else if (!a?.[0]) localStorage.removeItem(LAST);
+  }).catch(() => { if (localStorage.getItem(LAST) === CBW_RDNS) localStorage.removeItem(LAST); });
+}
 export function openConnect() {
   window.dispatchEvent(new Event('eip6963:requestProvider'));
   setTimeout(() => {
     const list = providers();
     const here = location.href.replace(/^https?:\/\//, '');
+    const cbSdk = offerCoinbaseSdk(list, isMobile());
     const deep = `<div class="gh">Open in a wallet app</div>
-      <a class="wopt" href="https://metamask.app.link/dapp/${here}"><img src="/logos/metamask.svg" alt="">MetaMask app</a>
-      <a class="wopt" href="https://go.cb-w.com/dapp?cb_url=${encodeURIComponent(location.href)}"><img src="/logos/coinbase.svg" alt="">Coinbase Wallet app</a>`;
+      <a class="wopt" href="https://metamask.app.link/dapp/${here}"><img src="/logos/metamask.svg" alt="">MetaMask app</a>`;
     const m = overlay(`<h3>Connect wallet</h3>
       <div class="gh">New to crypto? Sign in</div>
       <div class="socials"><button class="wopt soc" data-social="x"><span class="sico">𝕏</span>Sign in with X</button><button class="wopt soc" data-social="google"><span class="sico g">G</span>Sign in with Google</button></div>
       ${embeddedConfigured ? '<p class="mut small">Creates a free embedded wallet for you. No seed phrase, works on every MultiSea chain.</p>' : '<p class="setup small"><b>Setup needed (admin):</b> add a thirdweb Client ID as <code>VITE_THIRDWEB_CLIENT_ID</code> to enable social sign-in.</p>'}
       <div class="gh">Or connect a wallet</div>
-      ${list.length ? list.map(p => `<button class="wopt" data-uuid="${esc(p.info.uuid)}">${p.info.icon ? `<img src="${esc(p.info.icon)}" alt="">` : '<span class="wdot"></span>'}${esc(p.info.name)}</button>`).join('') : `<p class="mut">No browser wallet detected${isMobile() ? '. Open this page in your wallet app:' : '. Install MetaMask, Rabby, Coinbase Wallet or OKX.'}</p>`}
+      ${list.length ? list.map(p => `<button class="wopt" data-uuid="${esc(p.info.uuid)}">${p.info.icon ? `<img src="${esc(p.info.icon)}" alt="">` : '<span class="wdot"></span>'}${esc(p.info.name)}</button>`).join('') : `<p class="mut">No browser wallet detected${isMobile() ? '. Use Coinbase Wallet below, or open this page in your wallet app:' : '. Install MetaMask, Rabby, Coinbase Wallet or OKX.'}</p>`}
+      ${cbSdk ? `<button class="wopt" data-cbw><img src="/logos/coinbase.svg" alt="">${CBW_NAME}</button>` : ''}
       ${isMobile() || !list.length ? deep : ''}
       ${solConnectSection()}`);
     bindSolConnectSection(m);
@@ -128,6 +143,17 @@ export function openConnect() {
         m.remove(); emit();
       } catch (e: any) { (m.querySelector('h3') as HTMLElement).insertAdjacentHTML('afterend', `<p class="err">${esc(e?.code === 4001 ? 'Connection rejected in wallet.' : e?.message || e)}</p>`); }
     }));
+    // Coinbase Wallet through its SDK: the wallet returns the user to THIS browser (no in-app browser hop). The provider is preloaded so the click opens it immediately.
+    if (cbSdk) preloadCoinbase();
+    m.querySelector('[data-cbw]')?.addEventListener('click', async () => {
+      m.querySelector('.err')?.remove();
+      try {
+        const p = await (await import('./coinbase')).coinbaseProvider();
+        const accts: string[] = await p.request({ method: 'eth_requestAccounts' });
+        if (!accts?.[0]) throw new Error('Coinbase Wallet did not share an address.');
+        useCoinbase(p, accts[0]); m.remove(); emit();
+      } catch (e: any) { (m.querySelector('h3') as HTMLElement).insertAdjacentHTML('afterend', `<p class="err">${esc(e?.code === 4001 || /reject|denied|closed/i.test(e?.message || '') ? 'Connection cancelled in Coinbase Wallet.' : /pop.?up window failed to open/i.test(e?.message || '') ? POPUP_BLOCKED : e?.message || e)}</p>`); }
+    });
   }, 150);
 }
 /** Compact connected-wallet menu; wallet actions live on the owner profile. */
@@ -163,7 +189,7 @@ export function openKeyExport() {
       .catch(err => { host.innerHTML = `<p class="err">Could not open export: ${esc(err?.message || String(err))}</p>`; });
   });
 }
-export function disconnect() { if (localStorage.getItem(LAST) === 'embedded') import('./embedded').then(m => m.logoutSocial()); localStorage.removeItem(LAST); wallet.address = null; wallet.provider = null; emit(); }
+export function disconnect() { if (localStorage.getItem(LAST) === 'embedded') import('./embedded').then(m => m.logoutSocial()); if (localStorage.getItem(LAST) === CBW_RDNS) import('./coinbase').then(m => m.coinbaseProvider()).then(p => p.disconnect?.()).catch(() => {}); localStorage.removeItem(LAST); wallet.address = null; wallet.provider = null; emit(); }
 export const walletLabel = () => (wallet.address ? `<span data-addr="${wallet.address}">${short(wallet.address)}</span>` : 'Connect wallet');
 
 // ---- chains ----
