@@ -37,6 +37,7 @@ import { makeSolMirrorMeta } from './solmirrormeta.js';
 import { handleOnchainUri } from './onchainuri.js';
 import { edgeTtl, edgeCacheKey, floodBlock } from './flood.js';
 import { rpcRace } from './rpcrace.js';
+import { verifySmartMessage } from './smartverify.js';
 import { makeOwners } from './owners.js';
 import { makeAgent8004 } from './agent8004.js';
 import { rpcCacheTtl, rpcCacheKey } from './rpccache.js';
@@ -473,8 +474,7 @@ let _ba; const bridgeAuto = () => (_ba ??= makeBridgeAuto({ rpcsFor: k => chains
 // EVM message check shared with SIWE: EOA first, then ERC-1271 smart wallets on each chain.
 async function verifyEvmMessage(address, message, signature) {
   if (await verifyMessage({ address, message, signature }).catch(() => false)) return true;
-  for (const k of ['base', 'ethereum', 'apechain', 'bnb', 'robinhood']) if (chains[k] && await createPublicClient({ transport: http(chains[k].rpc) }).verifyMessage({ address, message, signature }).catch(() => false)) return true;
-  return false;
+  return verifySmartMessage({ chains, address, message, signature });
 }
 let _wl; const walletLink = () => (_wl ??= makeWalletLink({ lc, bad, ADDR, rand, verifyEvm: verifyEvmMessage }));
 let _ha; const holderAllow = () => (_ha ??= makeHolderAllow({ CFG, chains, lc, bad, ADDR, rpcFanout, LP, getCollection, walletLink: walletLink() }));
@@ -566,16 +566,7 @@ async function handle(req, env, url, ctx) {
     if (!f.expirationTime) bad('message must have an expiration time', 401);
     if (!validateSiweMessage({ message: f, domain: f.domain, nonce: f.nonce, time: new Date() })) bad('message expired or invalid', 401);
     let valid = await verifyMessage({ address: f.address, message, signature }).catch(() => false);
-    if (!valid) { // ERC-1271 smart wallets (fallback across configured RPCs)
-      const key = Object.keys(chains).find(k => chains[k].chainId === f.chainId);
-      const tryKeys = key ? [key] : ['base', 'ethereum', 'abstract', 'apechain', 'robinhood', 'bnb'];
-      for (const k of tryKeys) {
-        const c = chains[k]; if (!c) continue;
-        const urls = c.rpcs?.length ? c.rpcs : [c.rpc];
-        valid = await createPublicClient({ transport: fallback(urls.map(u => http(u))) }).verifyMessage({ address: f.address, message, signature }).catch(() => false);
-        if (valid) break;
-      }
-    }
+    if (!valid) valid = await verifySmartMessage({ chains, address: f.address, message, signature, chainId: f.chainId }); // ERC-1271 / 6492 smart wallets: message chain first, then every chain, MultiSea UA
     if (!valid) bad('bad signature', 401);
     await holderChat().verifyHolderSignature(env, f);
     await env.NONCES.delete('n:' + f.nonce);

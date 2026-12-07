@@ -11,6 +11,8 @@ export function unauthorized(e: any): boolean {
   }
   return false;
 }
+/** Shown when the wallet answers 4100 to a sign-in (locked wallet, or this account is not connected to the site). */
+export const SIGN_DENIED = "Your wallet didn't approve the sign-in. Unlock it, make sure this account is connected to multisea.io, and try again.";
 export const authHint = (chainName?: string) =>
   chainName
     ? `Approve this site for your wallet account and ${chainName} network, then try again`

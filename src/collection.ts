@@ -12,7 +12,8 @@ import { listSupport, sellBtnState, sellBtnHtml } from './sellui';
 import { btcAny } from './btcbridgeflag';
 import './style.css';
 import CFG from '../config/collections.json';
-import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient, openConnect } from './wallet';
+import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient, openConnect, unauthorized } from './wallet';
+import { SIGN_DENIED } from './walletauth';
 import { navHtml, bindNav, soon, media , usdRates, type UsdRates, mcapFromFloor, mcapStatHtml, priceInEth, usdTitle } from './shell';
 import { nftNameHtml, nftTitle } from './nftname';
 import { anyOffersLive, loadOffers, offerStatHtml, bestOfferOn, myOpenOffers, openMakeOffer, openAccept, openCancel, offerUsd, type OffersPayload, type Offer } from './offers';
@@ -765,7 +766,7 @@ async function perpsStart() {
     if (run !== perpsRun) return; perps = { s: 'open', url: j.url, addr: me };
   } catch (e: any) {
     if (run !== perpsRun) return; const m = String(e?.shortMessage || e?.message || e || '');
-    perps = /^holders only/i.test(m) ? { s: 'holders', addr: me } : { s: 'err', msg: /reject|denied|cancel/i.test(m) ? 'Signature cancelled. Sign the message to unlock Perps.' : m, addr: me };
+    perps = /^holders only/i.test(m) ? { s: 'holders', addr: me } : { s: 'err', msg: unauthorized(e) ? SIGN_DENIED : /reject|denied|cancel/i.test(m) || e?.code === 4001 ? 'Signature cancelled. Sign the message to unlock Perps.' : m, addr: me };
   }
   if (st.tab === 'perps') paintPerps();
 }
