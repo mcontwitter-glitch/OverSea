@@ -1,1 +1,0 @@
-export{A as openSolConnect}from"./wallet-Ckkis1uK.js";
