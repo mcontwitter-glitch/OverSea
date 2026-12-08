@@ -29,6 +29,16 @@ export function edgeTtl(url, req) {
   return 0;
 }
 
+// Longest a stale edge copy may be served while it revalidates in the background. Owner snapshots and activity
+// feed the collection page (bridged NFTs, new transfers), so a quiet collection must not show a copy that is
+// many minutes old to its first visitor; past this the request waits for the live answer instead. Other paths: no cap.
+export function edgeStaleMax(url) {
+  const p = url.pathname;
+  if (/^\/owners\/[a-z0-9-]+$/.test(p) || p.startsWith('/activity/')) return 60;
+  if (/^\/(os|native)\/[^/]+\/listings$/.test(p)) return 30; // a new listing must show Buy quickly
+  return Infinity;
+}
+
 // Strip `fresh=1` so a refresh writes the same cache entry everyone else reads.
 export function edgeCacheKey(url) {
   const u = new URL(url, 'https://cache.multisea');

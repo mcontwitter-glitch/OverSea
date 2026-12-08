@@ -35,7 +35,7 @@ import { handleRates } from './rates.js';
 import { makeSolMeta } from './solmeta.js';
 import { makeSolMirrorMeta } from './solmirrormeta.js';
 import { handleOnchainUri } from './onchainuri.js';
-import { edgeTtl, edgeCacheKey, floodBlock } from './flood.js';
+import { edgeTtl, edgeStaleMax, edgeCacheKey, floodBlock } from './flood.js';
 import { rpcRace } from './rpcrace.js';
 import { verifySmartMessage } from './smartverify.js';
 import { makeOwners } from './owners.js';
@@ -71,7 +71,7 @@ const osFetch = (env, path, init = {}) => fetch(OS + path, { ...init, headers: {
 const FW_TTL = 30, FW_TTL_PARTIAL = 10, FW_MIN_AGE = 10;
 // Listing GETs: 60s fresh, then serve stale up to 4 min more while refreshing in the background (stale bound ~5 min).
 // Writes (list / remove / cancel / fill) purge the cache, and buying re-validates the order on-chain, so stale is safe.
-const LISTING_TTL = 60, LISTING_SWR = 240;
+const LISTING_TTL = 60, LISTING_SWR = 30;
 const listingCC = `public, max-age=${LISTING_TTL}, stale-while-revalidate=${LISTING_SWR}`;
 function listingJson(body) {
   return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json', 'cache-control': listingCC } });
@@ -411,6 +411,7 @@ async function bustListings(contract, key) {
     await caches.default.delete(new Request('https://cache.multisea/l2:' + s)).catch(() => {});
     await caches.default.delete(new Request('https://cache.multisea/l3:' + s)).catch(() => {});
     await caches.default.delete(new Request('https://cache.multisea/l4:' + s)).catch(() => {});
+    for (const pth of ['/os/', '/native/']) await caches.default.delete(new Request('https://cache.multisea/edge:' + pth + s + '/listings')).catch(() => {});
   }
 }
 
@@ -987,14 +988,14 @@ export default {
     };
     // Public GETs: a fresh (or SWR) edge/KV copy is served without spending the per-IP cap.
     // `fresh=1` skips a fresh hit so Refresh revalidates, but a stale copy is still kept for fallback.
-    let staleHit = null;
+    let staleHit = null, staleAge = 0;
     if (ttl && cache) {
       const hit = await cache.match(edgeCacheKey(url)).catch(() => null);
       if (hit) {
         const at = Number(hit.headers.get('x-ms-cached-at') || 0);
         const age = at ? (Date.now() - at) / 1000 : 0;
         if (!wantFresh && (!at || age < ttl)) return serveCached(hit, 'fresh');
-        staleHit = hit;
+        staleHit = hit; staleAge = age;
       }
     }
     const isGet = req.method === 'GET';
@@ -1029,7 +1030,7 @@ export default {
       }
       return res;
     };
-    if (staleHit && !wantFresh) {
+    if (staleHit && !wantFresh && staleAge < ttl + edgeStaleMax(url)) {
       const bg = live().catch(() => {});
       if (ctx?.waitUntil) ctx.waitUntil(bg);
       return serveCached(staleHit, 'swr');

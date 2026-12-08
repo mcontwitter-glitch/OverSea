@@ -82,7 +82,7 @@ export function makeNative({ CFG, chains, lc, bad, ADDR, HASH, getCollection, fe
   const liveOrFail = (k, p, hash) => live(k, p, hash).catch(e => { console.log('native rpc', k, e?.shortMessage || e?.message); bad(`Couldn't reach the ${chains[k].name} network. Please try again in a moment.`, 503); });
   const key = (k, p, hash) => `ord:${k}:${lc(p.offer[0].token)}:${p.offer[0].identifierOrCriteria}:${hash}`;
   // A write (list / remove / cancel / fill / drop) purges the edge copy and the cron-precomputed KV copy ('nl:<slug>').
-  const bust = async (slug, env) => { if (!slug) return; await caches.default.delete(new Request('https://cache.multisea/n:' + slug)).catch(() => {}); if (env?.COLLECTIONS) await env.COLLECTIONS.delete('nl:' + slug).catch(() => {}); };
+  const bust = async (slug, env) => { if (!slug) return; await caches.default.delete(new Request('https://cache.multisea/n:' + slug)).catch(() => {}); if (env?.COLLECTIONS) await env.COLLECTIONS.delete('nl:' + slug).catch(() => {}); for (const pth of ['/native/', '/os/']) await caches.default.delete(new Request('https://cache.multisea/edge:' + pth + slug + '/listings')).catch(() => {}); };
   async function drop(env, k, rec, why, opt = {}) {
     await env.COLLECTIONS.delete(key(k, rec.parameters, rec.hash)); await bust(rec.slug, env);
     if (why === 'filled') {
@@ -152,7 +152,7 @@ export function makeNative({ CFG, chains, lc, bad, ADDR, HASH, getCollection, fe
       const now = Date.now();
       if (pre?.at && now - pre.at < PRE_MAX_AGE_MS && Array.isArray(pre.listings)) return pre.listings.filter(l => l.endTime * 1000 > now);
       return compute(env, col);
-    }, 240, ctx);
+    }, 30, ctx);
   }
   // Cron (after sweep): store each collection's listings in KV 'nl:<slug>'. Written only on change or when older than 1h.
   async function precompute(env, slugs) {

@@ -97,6 +97,7 @@ export function makeOwners({ chains, STATIC, getCollection, lc, getDyn = async (
         if (same && Date.now() - prev.at < OWNERS_REWRITE_SEC * 1000) { res[slug] = 'unchanged'; continue; }
         await env.COLLECTIONS.put('owners:' + slug, JSON.stringify(snap));
         await caches.default?.delete(new Request('https://cache.multisea/owners:' + slug)).catch(() => {});
+        await caches.default?.delete(new Request('https://cache.multisea/edge:/owners/' + slug)).catch(() => {});
         res[slug] = { chains: Object.keys(snap.chains).length, failed: snap.failed, addrs: snap.addrs.length };
       } catch (e) { res[slug] = 'error ' + (e?.message || e); }
     }

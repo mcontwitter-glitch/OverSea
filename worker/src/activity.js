@@ -149,6 +149,7 @@ export function makeActivity({ chains, lc, STATIC, cached, getDyn = async () => 
         if (same && Date.now() / 1000 - prev.at < ACT_REWRITE_SEC) { res[slug] = 'unchanged'; continue; }
         await env.COLLECTIONS.put('act:' + slug, JSON.stringify(snap));
         await globalThis.caches?.default?.delete(new Request('https://cache.multisea/act:' + slug)).catch(() => {});
+        await globalThis.caches?.default?.delete(new Request('https://cache.multisea/edge:/activity/' + slug)).catch(() => {});
         res[slug] = { raw: (snap.raw || []).length, failed: snap.failed, browser: snap.browser };
       } catch (e) { res[slug] = 'error ' + (e?.message || e); }
     }
@@ -159,7 +160,8 @@ export function makeActivity({ chains, lc, STATIC, cached, getDyn = async () => 
     if (!(M === 'GET' && p[0] === 'activity' && p.length === 2)) return undefined;
     const col = STATIC[p[1]] || await getDyn(env, p[1]); if (!col) return { slug: p[1], failed: [], browser: [], raw: [] };
     const load = () => getOrBuild(env, col);
-    const v = cached ? await cached('act:' + col.slug, ACT_TTL, load, ACT_SWR, ctx) : await load();
+    // No background-revalidate window here: the KV snapshot is cheap to read, and the edge layer already bounds staleness.
+    const v = cached ? await cached('act:' + col.slug, ACT_TTL, load, 0, ctx) : await load();
     return new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${ACT_TTL}, stale-while-revalidate=${ACT_SWR}` } });
   }
 
