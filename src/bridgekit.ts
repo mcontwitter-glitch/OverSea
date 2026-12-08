@@ -79,7 +79,8 @@ function idsFromOwnersSnap(snap: any, chain: string, walletAddr: string): number
   return (snap.chains[chain].o as number[]).map((j, i) => (j === ix ? start + i : 0)).filter((id) => id > 0);
 }
 // ERC721C (Limit Break) collections can refuse a transfer made by an operator that is not on the creator's whitelist.
-const VALIDATOR = parseAbi(['function validateTransfer(address,address,address,uint256) view']);
+// validateTransferSim takes the collection as an argument; validateTransfer reads it from msg.sender, which is empty in a plain eth_call.
+const VALIDATOR = parseAbi(['function validateTransferSim(address,address,address,address,uint256) view returns (bool, bytes4)']);
 const HAS_VALIDATOR = parseAbi(['function getTransferValidator() view returns (address)']);
 // Turn any wallet / RPC failure into a sentence a person can act on. `ctx` is what we already know about the attempt.
 export function bridgeErr(e: any, ctx: { chain?: string; native?: string; need?: bigint; have?: bigint; blocked?: string } = {}): string {
@@ -184,7 +185,8 @@ export async function mountBridge(el: HTMLElement, opts: { slug?: string } = {})
       if (val && !/^0x0{40}$/i.test(val)) {
         const probe = id ?? s.ids[0] ?? s.sel;
         if (probe != null) {
-          try { await pub.readContract({ address: val, abi: VALIDATOR, functionName: 'validateTransfer', args: [escrow, wallet.address as Address, escrow, BigInt(probe)] }); }
+          try { const [ok] = await pub.readContract({ address: val, abi: VALIDATOR, functionName: 'validateTransferSim', args: [token, escrow, wallet.address as Address, escrow, BigInt(probe)] }) as [boolean, string];
+            if (!ok) msg = `${C().name} has creator transfer rules that block the MultiSea escrow on ${c.name}, so this NFT cannot be bridged yet. The collection owner has to allow the escrow ${shortA(escrow)} on the transfer validator.`; }
           catch (e: any) { if (/revert/i.test(String(e?.name || '') + String(e?.shortMessage || ''))) msg = `${C().name} has creator transfer rules that block the MultiSea escrow on ${c.name}, so this NFT cannot be bridged yet. The collection owner has to allow the escrow ${shortA(escrow)} on the transfer validator.`; } } }
     } catch {}
     BLK.set(key, { at: Date.now(), msg }); return msg;
