@@ -20,10 +20,10 @@ const isAdmin = () => !!wallet.address && wallet.address.toLowerCase() === ADMIN
 const short = (a?: string) => (a ? a.slice(0, 8) + '…' + a.slice(-6) : '—');
 const fmt = (w: bigint) => { const [a, b = ''] = formatEther(w).split('.'); return a + (b ? '.' + b.slice(0, 6).replace(/0+$/, '') : ''); };
 
-type Row = { st: State; live?: Live; done: Record<number, boolean>; verified?: string[]; bal?: bigint; gp?: bigint; busy?: string; err?: string; loading: boolean; ok?: string };
+type Row = { headAge?: number; st: State; live?: Live; done: Record<number, boolean>; verified?: string[]; bal?: bigint; gp?: bigint; busy?: string; err?: string; loading: boolean; ok?: string };
 type Gen = { id: 'v5' | 'v4' | 'v3'; art: any; LS: string; gas: bigint; n: number; rows: Record<string, Row>; keys: string[];
   steps: (k: string, l: Live, st: State) => Step[]; done: (k: string, l: Live, st: State, pub: any) => Promise<Record<number, boolean>>; verify: (k: string, l: Live, st: State, pub: any) => Promise<string[]> };
-// ApeChain is listed last: it is halted (no blocks since Dec 2, 2026), so its steps can only run once it produces blocks again.
+// ApeChain is listed last (it was halted Dec 2–8, 2026; the card warns again if its latest block is ever more than 30 minutes old).
 const order = (ks: string[]) => [...ks.filter(k => k !== 'apechain'), ...ks.filter(k => k === 'apechain')];
 function mkGen(id: Gen['id'], art: any, LS: string, gas: bigint, steps: Gen['steps'], done: Gen['done'], verify: Gen['verify'], n = 7): Gen {
   const keys = order(Object.keys(art.chains)); let saved: Record<string, State> = {};
@@ -45,6 +45,7 @@ async function refresh(g: Gen, k: string) {
   try {
     r.live = r.live || await readLive(k, g.art.chains[k].liveFactory, pub);
     r.done = await g.done(k, r.live, r.st, pub);
+    r.headAge = await pub.getBlock().then((b: any) => Math.max(0, Date.now() / 1000 - Number(b.timestamp))).catch(() => r.headAge);
     r.gp = await pub.getGasPrice().catch(() => r.gp);
     r.bal = await pub.getBalance({ address: ADMIN }).catch(() => r.bal);
     r.verified = Array.from({ length: g.n }, (_, i) => i + 1).every(i => r.done[i]) ? await g.verify(k, r.live, r.st, pub) : undefined;
@@ -62,7 +63,7 @@ function grid(g: Gen) {
     const left = stepsLeft(g, r); const names = r.live ? g.steps(k, r.live, r.st) : [];
     return `<div class="fcard ldchrow ${left === 0 && r.verified?.length === 0 ? 'on' : ''}">${logo(k)}<b>${esc(c.name)}</b>
       <div class="mut small">Gas wallet balance ${r.bal != null ? esc(fmt(r.bal)) : '…'} ${esc(c.native)} · needs ≈ ${r.gp ? esc(fmt(need)) : '…'} (gas ${r.gp ? esc(formatGwei(r.gp)) : '…'} gwei, 30% margin)</div>
-      ${k === 'apechain' ? '<p class="mut small">ApeChain is halted (no blocks since Dec 2, 2026). Do it once it runs again.</p>' : ''}
+      ${r.headAge != null && r.headAge > 1800 ? `<p class="err small">${esc(c.name)} has produced no block for ${Math.round(r.headAge / 60)} minutes (halted). Do not sign here until it runs again.</p>` : ''}
       ${short_ ? `<p class="err small">Short by ${esc(fmt(need - r.bal!))} ${esc(c.native)}: send that to ${esc(short(ADMIN))} on ${esc(c.name)} first.</p>` : ''}
       <ol class="small" style="margin:.4rem 0 .4rem 1.1rem">${names.map(s => `<li>${r.done[s.id] ? '✓' : '·'} ${esc(s.label)}${s.key && r.st[s.key] ? ` <a class="mono" href="${esc(c.explorer)}/address/${esc(r.st[s.key]!)}" target="_blank" rel="noopener">${esc(short(r.st[s.key]))}</a>` : ''}</li>`).join('')}</ol>
       ${r.verified ? (r.verified.length ? `<p class="err small">Verification found problems: ${esc(r.verified.join('; '))}</p>` : `<p class="ok small">✓ Verified on-chain (owner, endpoint, route${g.id !== 'v3' ? ' incl. Labs + Horizen' : ''}, deployers, gas costs${g.id === 'v5' ? ', Solana gateway 2-of-2 both ways' : ''}).</p>`) : ''}

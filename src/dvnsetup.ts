@@ -52,9 +52,11 @@ async function loadSources() {
     }
   } catch { /* static list only */ }
 }
-// A chain counts as halted if bridge.json pauses it OR its latest block is more than 30 minutes old.
-const chainBlockedReason = (ch: string) => (paused[ch] ? `${meta[ch]?.name || ch} is halted (${paused[ch]}); not touched`
-  : headAge[ch] > 1800 ? `${meta[ch]?.name || ch} has produced no block for ${Math.round(headAge[ch] / 60)} minutes (halted); not touched` : undefined);
+// A chain counts as halted when its latest block is more than 30 minutes old. bridge.json's pausedChains only switches the PUBLIC bridge
+// (ApeChain stays paused there after it resumes, until the admin has finished signing), so it is used here only if the block age could not be read.
+const chainBlockedReason = (ch: string) => (headAge[ch] != null
+  ? (headAge[ch] > 1800 ? `${meta[ch]?.name || ch} has produced no block for ${Math.round(headAge[ch] / 60)} minutes (halted); not touched` : undefined)
+  : paused[ch] ? `${meta[ch]?.name || ch} is halted (${paused[ch]}); not touched` : undefined);
 const remoteBlocked = () => Object.fromEntries(Object.keys(cfg.chains).map(k => [k, chainBlockedReason(k)]).filter(([, v]) => v));
 const ctlOf = (l?: EscrowLive) => !!l && low(l.owner) === low(ADMIN) && low(l.delegate) === low(ADMIN);
 
@@ -162,6 +164,22 @@ function escrowBlock(c: Coll, ch: string): string {
      ${isAdmin() && !p.blocked && p.readyNow > 0 && !r.busy && !running && !loading && !probe[ch]?.length ? `<button class="pill sm" data-run="${esc(c.slug)}|${ch}">${p.txLeft === p.steps.length ? 'Start' : 'Continue'} this escrow (${p.readyNow} ready, ${p.txLeft} left)</button>` : ''}`;
 }
 
+function gateCard(): string {
+  const g = FIX.apeGate; const r = rows[key(g.slug, g.chain)]; const p = r?.plan; const nm = meta[g.chain]?.name || g.chain;
+  const head = `<b style="font-size:1.1rem">Step 1: cancel the 2 stuck Ohmies Robinhood → ${esc(nm)} messages (#505 = nonce 1, #48 = nonce 2)</b>`;
+  const why = `<p class="small mut">Their NFTs were already returned on Robinhood, so these two original messages must never be delivered. Do this <b>before</b> any ${esc(nm)} conversion; the conversion stays locked until it is done.</p>`;
+  if (!r || !p || !r.skip) return `<div class="fcard" style="display:block;border:1px solid rgba(255,255,255,.25)">${head}${why}<p class="mut small">${loading ? 'Reading…' : esc(r?.err || 'Could not read the chain yet.')}</p></div>`;
+  const done = skipDone(g, r.skip);
+  const list = p.steps.filter(x => x.id === 1 || x.id === 2 || typeof x.id === 'string').map(x => `<li>${x.needed ? '○' : '✓'} ${esc(x.label)}</li>`).join('');
+  const left = p.steps.filter(x => (x.id === 1 || x.id === 2 || typeof x.id === 'string') && x.needed).length;
+  const ready = !p.blocked && p.steps.some(x => (x.id === 1 || x.id === 2 || typeof x.id === 'string') && x.needed && x.ready);
+  return `<div class="fcard ${done ? 'on' : ''}" style="display:block;border:1px solid rgba(255,255,255,.25)">${head}${why}
+    <p class="mono small mut">${esc(nm)} endpoint now: next expected nonce ${r.skip.lazy + 1} · verified up to nonce ${r.skip.inbound}${r.skip.inbound > r.skip.lazy ? ' <span class="err">(a message is already verified: tell MultiSea before signing)</span>' : ''}</p>
+    ${p.blocked ? `<p class="err small">Blocked: ${esc(p.blocked)}</p>` : `<ol class="small" style="margin:.3rem 0 .3rem 1.1rem">${list}</ol>`}
+    ${done ? '<p class="ok small">✓ Both stuck messages are cancelled on ApeChain. They can never be delivered.</p>' : ''}
+    ${r.busy ? `<p class="mut small"><span class="spin"></span> ${esc(r.busy)}</p>` : ''}${r.err ? `<p class="err small">${esc(r.err)}</p>` : ''}${r.ok ? `<p class="ok small">${esc(r.ok)}</p>` : ''}
+    ${isAdmin() && ready && !r.busy && !running && !loading ? `<button class="pill sm" data-gate="1">Start step 1 (${left} transaction${left === 1 ? '' : 's'})</button>` : ''}</div>`;
+}
 function draw() {
   app.innerHTML = `${navHtml('launchpad')}<main class="page ld"><h1>Labs + Horizen DVN setup for existing collections</h1>
     <p>Moves every live existing-collection escrow (Ohmies, Winnie-the-Pooh, Claymons) to the same setup as the Islands bridge: <b>2 required verifiers, LayerZero Labs + Horizen, no optional ones</b>, on <b>both</b> the sending and the receiving side of every route. Labs refuses to sign when it is the only verifier (1/1) since Apr 19, 2026, so a second required verifier is what makes it sign again. Confirmations stay exactly as they are now, the same on both ends of each route. You sign every transaction from <span class="mono">${esc(ADMIN)}</span>. MultiSea sends nothing.</p>
@@ -172,7 +190,7 @@ function draw() {
     ${!wallet.address ? `<div class="fcard cta"><button class="bbtn" data-act="connect">Connect wallet</button></div>`
       : !isAdmin() ? `<p class="mut small">Connected ${esc(short(wallet.address))}. Actions are only shown to the admin wallet.</p>` : `<p class="ok small">Admin wallet connected.</p>`}
     ${globalErr ? `<p class="err small">${esc(globalErr)}</p>` : ''}${loading ? `<p class="mut small"><span class="spin"></span> Reading every escrow from the chains…</p>` : ''}
-    <div style="display:grid;gap:1rem;margin-top:1rem">${ORDER.map(chainCard).join('')}${refuelCard()}</div>
+    <div style="display:grid;gap:1rem;margin-top:1rem">${gateCard()}${ORDER.map(chainCard).join('')}${refuelCard()}</div>
     ${log ? `<pre class="fcard small" style="white-space:pre-wrap">${esc(log)}</pre>` : ''}</main>`;
   bindNav();
 }
@@ -196,12 +214,14 @@ async function sendTx(ch: string, step: { to: Address; data: `0x${string}`; labe
   if (rc.status !== 'success') throw new Error(`${tag} reverted on-chain (${hash}).`);
   return hash;
 }
-async function runEscrow(slug: string, ch: string) {
+async function runEscrow(slug: string, ch: string, stopAfterGate = false) {
   const c = colls.find(x => x.slug === slug)!; const r = rows[key(slug, ch)]; r.err = ''; r.ok = '';
   for (let guard = 0; guard < 16; guard++) {
     r.busy = 'Reading the chain…'; draw(); await readOne(c, ch); replan();
     const p = r.plan!; if (!r.live || !p) throw new Error(r.err || 'Could not read this escrow.');
     if (p.blocked) throw new Error(p.blocked);
+    // Step 1 button: stop as soon as the ownership, delegate and cancel steps are done (the conversion is step 2, signed separately).
+    if (stopAfterGate && !p.steps.some(x => (x.id === 1 || x.id === 2 || typeof x.id === 'string') && x.needed)) { r.busy = ''; r.ok = 'The 2 stuck messages are cancelled. Next: the ApeChain conversion below.'; draw(); return; }
     const step = p.nextStep;
     if (!step) {
       if (p.waiting) { r.busy = ''; r.ok = `Paused: ${p.waiting}. Do the other chains first, then come back here.`; draw(); return; }
@@ -278,11 +298,11 @@ function refuelCard(): string {
   return `<div class="fcard" style="display:block"><b style="font-size:1.1rem">Refuel (gas top-up on the destination)</b>
     <p class="small mut">The new-listing pipeline sends gas to each chain through Refuel, so it must use Labs + Horizen too. First the two stuck Robinhood → Ethereum Refuel messages (nonces 1 and 2) are cancelled on Ethereum, because they can never be delivered; then each chain gets a send config and, after the other chains&apos; send, a receive config. You own the Refuel contracts directly, so there is no ownership step.</p>${items}</div>`;
 }
-async function guarded(slugs: [string, string][]) {
+async function guarded(slugs: [string, string][], stopAfterGate = false) {
   if (running) return; running = true; globalErr = ''; draw();
   try {
     if (!isAdmin()) throw new Error('Connect the admin wallet first.');
-    for (const [s, ch] of slugs) { try { await runEscrow(s, ch); } catch (e: any) { const r = rows[key(s, ch)]; r.err = friendly(e, ch) || e?.message || String(e); r.busy = ''; running = false; draw(); return; } }
+    for (const [s, ch] of slugs) { try { await runEscrow(s, ch, stopAfterGate); } catch (e: any) { const r = rows[key(s, ch)]; r.err = friendly(e, ch) || e?.message || String(e); r.busy = ''; running = false; draw(); return; } }
   } catch (e: any) { globalErr = e?.message || String(e); }
   running = false; for (const ch of ORDER) await runProbe(ch); draw();
 }
@@ -290,6 +310,7 @@ app.addEventListener('click', e => {
   const t = e.target as HTMLElement;
   if (t.closest('[data-act="connect"]')) openConnect();
   const f = t.closest<HTMLElement>('[data-refuel]'); if (f) guardedRefuel(f.dataset.refuel!);
+  if (t.closest('[data-gate]')) guarded([[FIX.apeGate.slug, FIX.apeGate.chain]], true);
   const b = t.closest<HTMLElement>('[data-run]'); if (b) { const [s, ch] = b.dataset.run!.split('|'); guarded([[s, ch]]); }
   const k = t.closest<HTMLElement>('[data-chain]'); if (k) { const ch = k.dataset.chain!; guarded(colls.filter(c => c.escrows[ch] && (rows[key(c.slug, ch)]?.plan?.txLeft || 0) > 0).map(c => [c.slug, ch] as [string, string])); }
 });
