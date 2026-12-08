@@ -55,12 +55,22 @@ function firstFrame(u) {
   }
   return null;
 }
+// Ask CDNs (OpenSea's i2c.seadn.io serves AVIF by default) for formats resvg can paint; ordinals.com refuses requests without a UA.
+const IMG_HEADERS = { 'user-agent': 'MultiSea/1 (nft-meta)', accept: 'image/png,image/jpeg,image/webp,image/*;q=0.8,*/*;q=0.5' };
+const MAX_SRC = 8e6;
 async function dataUri(url, ttl = 86400, max = 0, partial = false) {
   if (!url) return '';
+  if (String(url).startsWith('data:')) {
+    // Inline bytes (R2 media read directly): same conversion rules as fetched images.
+    try {
+      const d = dataUriBuf(String(url)); if (!d || d.buf.byteLength > MAX_SRC) return '';
+      return await bytesToDataUri(d.buf, d.t, max);
+    } catch { return ''; }
+  }
   try {
     // partial: animated token art can be MBs; the first frame sits at the start, so ask for the first 128 KB only.
-    let r = await fetch(url, partial ? { headers: { range: 'bytes=0-131071' }, cf: { cacheTtl: ttl, cacheEverything: true } } : { cf: { cacheTtl: ttl, cacheEverything: true } }); if (!r.ok) return '';
-    let buf = await r.arrayBuffer(); if (buf.byteLength > 4e6) return '';
+    let r = await fetch(url, { headers: partial ? { ...IMG_HEADERS, range: 'bytes=0-131071' } : IMG_HEADERS, cf: { cacheTtl: ttl, cacheEverything: true } }); if (!r.ok) return '';
+    let buf = await r.arrayBuffer(); if (buf.byteLength > MAX_SRC) return '';
     const head = new Uint8Array(buf, 0, Math.min(64, buf.byteLength));
     if (String.fromCharCode(...head.subarray(8, 12)) === 'WEBP' && String.fromCharCode(...head.subarray(30, 34)) === 'ANIM' || String.fromCharCode(...head.subarray(12, 16)) === 'VP8X' && (head[20] & 2)) {
       let f = firstFrame(new Uint8Array(buf));
@@ -68,12 +78,20 @@ async function dataUri(url, ttl = 86400, max = 0, partial = false) {
       if (!f) return '';
       return `data:image/png;base64,${b64(await webpToPng(f, max))}`;
     }
-    if (r.status === 206) { r = await fetch(url, { cf: { cacheTtl: ttl, cacheEverything: true } }); if (!r.ok) return ''; buf = await r.arrayBuffer(); if (buf.byteLength > 4e6) return ''; } // not animated: the partial read isn't a whole image
+    if (r.status === 206) { r = await fetch(url, { headers: IMG_HEADERS, cf: { cacheTtl: ttl, cacheEverything: true } }); if (!r.ok) return ''; buf = await r.arrayBuffer(); if (buf.byteLength > MAX_SRC) return ''; } // not animated: the partial read isn't a whole image
     let t = (r.headers.get('content-type') || '').split(';')[0].trim();
     if (!t.startsWith('image/')) t = MIME[(url.split('?')[0].split('.').pop() || '').toLowerCase()] || 'image/png';
-    if (t === 'image/webp' || new TextDecoder().decode(new Uint8Array(buf, 8, 4)) === 'WEBP') return `data:image/png;base64,${b64(await webpToPng(buf, max))}`;
-    return `data:${t};base64,${b64(buf)}`;
+    return await bytesToDataUri(buf, t, max);
   } catch { return ''; }
+}
+// Bytes -> data URI resvg can paint: WebP is decoded and re-encoded as PNG; AVIF/SVG/HTML can't be painted, so '' (caller falls back).
+async function bytesToDataUri(buf, t, max) {
+  const u = new Uint8Array(buf);
+  const tag = (o, n) => String.fromCharCode(...u.subarray(o, o + n));
+  if (t === 'image/webp' || tag(8, 4) === 'WEBP') return `data:image/png;base64,${b64(await webpToPng(buf, max))}`;
+  if (t === 'image/avif' || tag(4, 8).includes('ftyp')) return '';
+  if (/svg|html|json|xml/.test(t) || /^\s*</.test(tag(0, 16))) return '';
+  return `data:${t && t.startsWith('image/') ? t : 'image/png'};base64,${b64(buf)}`;
 }
 // Chain logos with <text> (ApeChain's "APE") are inlined so they use the card's fonts; resvg doesn't give nested SVG images any fonts.
 async function logoSvg(c) {
@@ -130,6 +148,7 @@ export async function renderCard(d) {
   ]);
   const logos = rest.slice(0, d.chains.length), tiles = rest.slice(d.chains.length);
   d.ok = !!(banner || avatar || itemImg); // caller only keeps renders whose art actually loaded
+  d.itemOk = !!itemImg; // item cards: did the item's own picture load (banner/avatar alone don't count)
   const W = 1200, H = 630, item = !!d.item;
   let bg = `<rect width="${W}" height="${H}" fill="#05070b"/>`;
   if (banner) bg += `<image href="${banner}" x="0" y="0" width="${W}" height="${H}" preserveAspectRatio="xMidYMid slice"/>`;

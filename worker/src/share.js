@@ -1,6 +1,7 @@
 // Share cards: GET /s/c/<slug>[?item=<id>] -> small HTML page with og:/twitter: tags for X and other link crawlers.
 // multisea.io is a GitHub Pages SPA (deep links 404 there), so crawlers read this page; people are sent to multisea.io.
 import { resolveRef, isHexCode, SLUG_RE } from './refslug.js';
+import { ipfsPath } from './ipfsimg.js';
 const renderCard = async d => (await import('./ogcard.js')).renderCard(d);
 const SITE = 'https://multisea.io';
 const API = 'https://api.multisea.io';
@@ -18,19 +19,30 @@ const fmtFloor = n => (n >= 1 ? n.toFixed(2) : n >= 0.01 ? n.toFixed(4) : n.toPr
 
 const shortAddr = a => (a ? a.slice(0, 6) + '…' + a.slice(-4) : 'MultiSea');
 const b64buf = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+// Uploaded logos/banners live in R2 behind /media/ on this same API host; the Worker can't reliably fetch its own host,
+// so read them straight from R2.
+const mediaPath = u => {
+  const s = typeof u === 'string' ? u : '';
+  if (s.startsWith('/media/')) return s.slice('/media/'.length);
+  if (s.startsWith(API + '/media/')) return s.slice((API + '/media/').length);
+  return '';
+};
+async function mediaUri(env, u) {
+  const path = mediaPath(u);
+  if (!path || !env.MEDIA) return '';
+  try {
+    const o = await env.MEDIA.get(path);
+    if (!o) return '';
+    const buf = await o.arrayBuffer();
+    const t = (o.httpMetadata?.contentType || 'image/png').split(';')[0].trim() || 'image/png';
+    return `data:${t};base64,${b64buf(buf)}`;
+  } catch { return ''; }
+}
+// IPFS art goes to a public gateway instead of this API's /img/ipfs proxy (same-host fetch problem).
+const cardSrc = u => { const s = String(u || ''); const p = ipfsPath(s.startsWith(API + '/img/ipfs/') ? 'ipfs://' + s.slice((API + '/img/ipfs/').length) : s); return p ? 'https://ipfs.filebase.io/ipfs/' + p : s; };
 async function avatarUri(env, avatar) {
-  const path = typeof avatar === 'string' && avatar.startsWith('/media/') ? avatar.slice('/media/'.length) : '';
-  if (path && env.MEDIA) {
-    try {
-      const o = await env.MEDIA.get(path);
-      if (o) {
-        const buf = await o.arrayBuffer();
-        const t = (o.httpMetadata?.contentType || 'image/png').split(';')[0].trim() || 'image/png';
-        return `data:${t};base64,${b64buf(buf)}`;
-      }
-    } catch {}
-  }
-  return abs(avatar);
+  const fromR2 = await mediaUri(env, avatar);
+  return fromR2 || abs(avatar);
 }
 const REF_TOKEN = t => {
   const c = String(t || '').trim().toLowerCase();
@@ -45,6 +57,25 @@ async function refProfile(env, token) {
   return { ...rec, name, avatar: (prof && prof.avatar) || '', address: rec.address };
 }
 
+// Item art the site shows for this token, from the listing-image cache (KV nftimg:v2:<chain>:<contract>:<id>), Robinhood first.
+const ITEM_CHAIN_ORDER = ['robinhood', 'base', 'ethereum', 'bnb'];
+async function cachedItemImage(env, col, item) {
+  const deps = [...(col.deployments || [])].filter(d => d && d.chain && d.address).sort((a, b) => {
+    const ia = ITEM_CHAIN_ORDER.indexOf(a.chain), ib = ITEM_CHAIN_ORDER.indexOf(b.chain);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  const recs = await Promise.all(deps.map(d => env.COLLECTIONS.get(`nftimg:v2:${d.chain}:${String(d.address).toLowerCase()}:${item}`, 'json').catch(() => null)));
+  for (const r of recs) if (r?.image && /^(https:\/\/|ipfs:\/\/)/.test(r.image)) return r.image;
+  return '';
+}
+// X's crawler doesn't follow redirects on images, so a failed render must still answer 200 with an image: the site's default card.
+async function fallbackCard(url, maxAge = 60) {
+  try {
+    const r = await fetch(url, { cf: { cacheTtl: 86400, cacheEverything: true } });
+    if (r.ok) return new Response(await r.arrayBuffer(), { headers: { 'content-type': 'image/png', 'cache-control': `public, max-age=${maxAge}` } });
+  } catch {}
+  return new Response(null, { status: 302, headers: { location: url, 'cache-control': 'no-store' } });
+}
 export function makeShare({ getCollection, STATIC, osStats, cached }) {
   async function floorOf(env, slug, col) {
     if (!env.OPENSEA_API_KEY) return '';
@@ -70,19 +101,30 @@ export function makeShare({ getCollection, STATIC, osStats, cached }) {
       const st = STATIC[slug]; const s0 = st?.idStart ?? 1;
       const inRange = st && item != null && item >= s0 && item <= (st.idEnd ?? st.supply ?? Infinity);
       const chainsL = [...new Set((col.deployments || []).map(d => d.chain))];
+      const logo = (await mediaUri(env, col.logo)) || cardSrc(abs(col.logo));
+      const banner = (await mediaUri(env, col.banner)) || cardSrc(abs(col.banner));
+      // Item cards show the item's own art: site thumbnail for static collections, else the item image the site itself shows
+      // (KV nftimg cache filled by the listing image resolver). Collection logo/banner only as a fallback.
+      let itemImg = '';
+      if (item != null) itemImg = inRange ? `${SITE}/img/${slug}/m/${item}.webp` : cardSrc(await cachedItemImage(env, col, item));
       const opts = {
         name: col.name || slug, floor: await floorOf(env, slug, col), chains: chainsL,
-        banner: abs(col.banner), avatar: abs(col.logo) || (st ? `${SITE}/img/${slug}/m/${s0}.webp` : ''),
+        banner, avatar: logo || (st ? `${SITE}/img/${slug}/m/${s0}.webp` : ''),
         tiles: st && !col.banner && item == null ? Array.from({ length: 18 }, (_, i) => ({ url: `${SITE}/img/${slug}/s/${s0 + i}.webp` })) : [],
-        item: item != null ? { name: `${col.name || slug} #${item}`, image: inRange ? `${SITE}/img/${slug}/m/${item}.webp` : abs(col.logo) } : null,
+        item: item != null ? { name: `${col.name || slug} #${item}`, image: itemImg || logo } : null,
         partial: true, // site thumbnails can be animated (Island's): read only the first frame
       };
-      const png = await renderCard(opts); const renderOk = opts.ok;
-      if (!renderOk) return new Response(null, { status: 302, headers: { location: FALLBACK, 'cache-control': 'no-store' } }); // art didn't load: don't keep a blank card
+      let png = await renderCard(opts); let renderOk = opts.ok;
+      if (item != null && itemImg && !opts.itemOk && logo && logo !== itemImg) {
+        // The item's own art didn't load: redraw with the collection image.
+        opts.item = { name: `${col.name || slug} #${item}`, image: logo };
+        png = await renderCard(opts); renderOk = opts.ok;
+      }
+      if (!renderOk) return fallbackCard(FALLBACK); // art didn't load: don't keep a blank card
       await env.COLLECTIONS.put(kvKey, png, { expirationTtl: 2592000 }).catch(() => {});
       const res = new Response(png, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=600' } });
       await cache.put(key, res.clone()); return res;
-    } catch { return new Response(null, { status: 302, headers: { location: FALLBACK, 'cache-control': 'public, max-age=60' } }); }
+    } catch { return fallbackCard(FALLBACK, 60); }
   }
   // ---- launchpad mint pages: /s/l/<slug> and /s/og/l/<slug>.png ----
   const IPFS = 'https://ipfs.filebase.io/ipfs/';
@@ -179,11 +221,13 @@ export function makeShare({ getCollection, STATIC, osStats, cached }) {
     // Generated cards need more CPU than the Workers Free plan's 10 ms (measured ~200 ms), so they're opt-in: set OG_CARD = "1"
     // in wrangler.toml [vars] together with [limits] cpu_ms on a paid plan. Until then, the static token/collection image.
     const st = STATIC[slug], s0 = st?.idStart ?? 1, inRange = st && item != null && item >= s0 && item <= (st.idEnd ?? st.supply ?? Infinity);
-    const image = env.OG_CARD === '1' ? `${API}/s/og/c/${slug}${item != null ? `/${item}` : ''}.png?f=${hash('v7|' + floor + '|' + (col.banner || '') + '|' + (col.logo || ''))}` : (inRange ? `${SITE}/img/${slug}/m/${item}.webp` : '') || abs(col.banner) || abs(col.logo) || (st ? `${SITE}/img/${slug}/m/${s0}.webp` : '') || FALLBACK;
+    const image = env.OG_CARD === '1' ? `${API}/s/og/c/${slug}${item != null ? `/${item}` : ''}.png?f=${hash('v8|' + floor + '|' + (col.banner || '') + '|' + (col.logo || ''))}` : (inRange ? `${SITE}/img/${slug}/m/${item}.webp` : '') || abs(col.banner) || abs(col.logo) || (st ? `${SITE}/img/${slug}/m/${s0}.webp` : '') || FALLBACK;
     const name = col.name || slug;
     const title = item != null ? `${name} #${item}` : name;
     const desc = [floor, `${item != null ? `${name} #${item}` : name} on MultiSea${(col.deployments || []).length > 1 ? `, live on ${(col.deployments || []).length} chains` : ''}.`, item == null ? String(col.description || '').slice(0, 160) : ''].filter(Boolean).join(' · ');
-    return page({ title: `${title} · MultiSea`, desc, image, target });
+    // og:url/canonical = this share page (200 for crawlers). Pointing them at multisea.io/c/<slug> sent crawlers to a 301 (GitHub Pages adds "/").
+    const self = `${API}/s/c/${slug}${item != null ? '?item=' + item : ''}`;
+    return page({ title: `${title} · MultiSea`, desc, image, target, canonical: self });
   };
 }
 function page({ title, desc, image, target, canonical }, status = 200) {
