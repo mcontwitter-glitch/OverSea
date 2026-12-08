@@ -19,7 +19,8 @@ test('colFromRecord keeps only chains the site has config for, and labels escrow
   const c = colFromRecord(ohmies, rangeOf(ohmies));
   assert.deepEqual(c.deployments.map(d => d.chain), ['robinhood', 'base']);
   assert.deepEqual(c.escrow, [{ label: 'Esc', chain: 'robinhood', address: '0xe1' }]);
-  assert.equal(c.standard, 'ERC721'); assert.equal(c.supply, 528); assert.equal(c.idEnd, 528); assert.ok(c.ipfsGateways.length);
+  assert.equal(c.standard, 'ERC-8004'); assert.equal(c.supply, 528); // Ohmies header label (display only)
+  assert.equal(colFromRecord({ ...ohmies, slug: 'claymons-dd97cd' }, rangeOf(ohmies)).standard, 'ERC721'); assert.equal(c.idEnd, 528); assert.ok(c.ipfsGateways.length);
   assert.equal(colFromRecord({ slug: 'x', deployments: [{ chain: 'base', address: '0x1' }], escrow: [{ chain: 'base', address: '0x2' }] }, rangeOf({})).escrow[0].label, 'MultiSea bridge escrow');
 });
 

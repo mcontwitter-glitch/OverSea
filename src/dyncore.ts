@@ -21,11 +21,14 @@ export function rangeOf(rec: any, chainSupply = 0): { idStart: number; idEnd: nu
   return { idStart, idEnd, supply: idEnd ? idEnd - idStart + 1 : 0 };
 }
 
+// Display-only token-standard label in the collection page header ("N chains · <label>"). Only Ohmies differs.
+const STANDARD_LABEL: Record<string, string> = { ohmies: 'ERC-8004' };
+
 /** The shape collection.ts reads from CFG.collections[], built from a Worker record. */
 export function colFromRecord(rec: any, range: { idStart: number; idEnd: number; supply: number }) {
   return {
     slug: rec.slug, name: rec.name || rec.slug, description: rec.description || '', logo: rec.logo || '', banner: rec.banner || '',
-    standard: 'ERC721', supply: range.supply, idStart: range.idStart, idEnd: range.idEnd,
+    standard: STANDARD_LABEL[rec.slug] || 'ERC721', supply: range.supply, idStart: range.idStart, idEnd: range.idEnd,
     deployments: (rec.deployments || []).filter((d: any) => (CFG.chains as Record<string, unknown>)[d.chain]), // chains this site has no config for (e.g. a Solana mirror) stay on the Bridge tab
     escrow: (rec.escrow || []).filter((e: any) => (CFG.chains as Record<string, unknown>)[e.chain]).map((e: any) => ({ label: 'MultiSea bridge escrow', ...e })),
     ipfsGateways: IPFS_GATEWAYS, source: rec.source,
