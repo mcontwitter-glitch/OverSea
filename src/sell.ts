@@ -66,6 +66,7 @@ export async function openSell(it: SellItem, onListed: () => void) {
     render();
     await Promise.race([new Promise<void>(res => $('.go').addEventListener('click', () => res())), closed(m)]);
     const price = priceWei(); const useFees = active();
+    if (market === 'multisea') { const { seaportBlock, SEAPORT_BLOCK_MSG } = await import('./seaportblock'); if (await seaportBlock(it.chain, it.contract)) throw new Error(SEAPORT_BLOCK_MSG); }
     const step = (t: string) => { body.innerHTML = `<div class="spin"></div> ${t}`; };
     step(`Switching wallet to ${esc(c.name)}…`); await ensureChain(it.chain);
     const me = wallet.address as Hex; const pub = readClient(it.chain);

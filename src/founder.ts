@@ -9,6 +9,7 @@ import { loadFlush, founderFlushHtml, doFlush } from './flushadmin';
 import { initRevshareFounder, mountRevshareFounder, bindRevshareFounder } from './rsvfounder';
 import { bridgeActivateFor, bridgeActivateHtml, bindBridgeActivateCopy, type BridgeActivate } from './bridgeactivate';
 import { btcAny } from './btcbridgeflag';
+import { seaportBlocksFor, seaportBlockHtml } from './seaportblock';
 
 export type Dep = { chain: string; address: string };
 export type FounderCol = { name: string; slug?: string; deployments: Dep[]; creator?: string | null; supply?: number };
@@ -55,7 +56,7 @@ type S = {
   col: FounderCol; rows: Row[]; roy: { recv: string; bps: number } | null; canSet: boolean;
   royTo: string; royPct: string; picked: Set<string>; amounts: Record<string, string>; all: boolean;
   prev: Record<string, Prev>; msg: string; busy: boolean; withdrawn: Set<string>; sent: Set<string>; chunkAt: Record<string, number>;
-  activate: BridgeActivate | null;
+  activate: BridgeActivate | null; seaNote: string;
 };
 let S: S | null = null; let box: HTMLElement | null = null;
 
@@ -74,9 +75,10 @@ export function openFounder(col: FounderCol) {
   document.body.appendChild(m);
   box = m.querySelector('.fndbody');
   m.addEventListener('click', e => { if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) { m.remove(); S = null; box = null; } });
-  btcEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null };
+  btcEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null, seaNote: '' };
   load().then(draw); bind(m); bindBridgeActivateCopy(m); bindRevshareFounder(m); initRevshareFounder(col);
   if (col.slug) bridgeActivateFor(col.slug).then(n => { if (S && n) { S.activate = n; draw(); } });
+  seaportBlocksFor(col.deployments, Object.fromEntries(Object.entries(chains).map(([k, c]) => [k, c.name]))).then(r => { if (S && r.length) { S.seaNote = seaportBlockHtml(r); draw(); } });
 }
 
 async function load() {
@@ -146,6 +148,7 @@ function draw() {
 
   box.innerHTML = `
     ${S.activate ? bridgeActivateHtml(S.activate) : ''}
+    ${S.seaNote}
     ${founderFlushHtml(S.col.slug)}
     <div class="fndsec" id="btcbsec" hidden></div>
     <div class="fndsec"><h4>Claim</h4><p class="mut small">Mint funds sit in the drop until you withdraw. Anyone may call it; the payout always goes to the collection payout address, minus the platform fee.</p>

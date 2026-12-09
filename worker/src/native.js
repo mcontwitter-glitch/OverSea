@@ -1,5 +1,5 @@
 // MultiSea native marketplace: Seaport 1.6 listings stored in KV, validated server-side and re-checked on read.
-import { createPublicClient, http, fallback, parseAbi, parseEventLogs, hashStruct, verifyTypedData } from 'viem';
+import { createPublicClient, http, fallback, parseAbi, parseEventLogs, hashStruct, verifyTypedData, encodeFunctionData } from 'viem';
 
 export const NATIVE_FEE_BPS = 50; // 0.5%
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -21,9 +21,47 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 export const PRE_MAX_AGE_MS = 50 * 60_000, PRE_REWRITE_MS = 30 * 60_000;
 const NFT = parseAbi(['function ownerOf(uint256) view returns (address)', 'function isApprovedForAll(address,address) view returns (bool)']);
 
+// Creator transfer rules (ERC721-C): some collections' transfer validator refuses Seaport as the caller, so a MultiSea
+// (Seaport, no zone, no conduit) listing can never be filled. Those listings are hidden. Result cached per collection+chain.
+const VB = parseAbi(['function getTransferValidator() view returns (address)', 'function validateTransfer(address caller,address from,address to,uint256 tokenId)']);
+const PROBE_FROM = '0x00000000000000000000000000000000000a11ce', PROBE_TO = '0x00000000000000000000000000000000000b0b01';
+export const VALIDATOR_TTL_S = 20 * 60;
+
 export function makeNative({ CFG, chains, lc, bad, ADDR, HASH, getCollection, feeWallet, cached, hooks = {} }) {
   const SEAPORT = CFG.seaport;
   const client = k => createPublicClient({ transport: fallback((chains[k].rpcs?.length ? chains[k].rpcs : [chains[k].rpc]).map(u => http(u, { timeout: 8000, retryCount: 1 }))) });
+  // eth_call across the chain's RPCs: {revert:data} for a contract revert, {result} on success; throws when no RPC answered.
+  async function rpcCall(k, tx) {
+    let last; const urls = chains[k].rpcs?.length ? chains[k].rpcs : [chains[k].rpc];
+    for (const u of urls) {
+      try {
+        const r = await fetch(u, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 MultiSea' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [tx, 'latest'] }), signal: AbortSignal.timeout(5000) });
+        if (!r.ok) { last = new Error('rpc http ' + r.status); continue; }
+        const j = await r.json();
+        if (j.error) { if (j.error.code === 3 || /revert/i.test(j.error.message || '')) return { revert: typeof j.error.data === 'string' ? j.error.data : '0x' }; last = new Error('rpc error'); continue; }
+        return { result: j.result };
+      } catch (e) { last = e; }
+    }
+    throw last || new Error('no rpc');
+  }
+  // true only when the collection has a transfer validator that reverts for caller=Seaport; any RPC problem throws (callers fail open).
+  async function seaportBlocked(k, token) {
+    const v = await rpcCall(k, { to: token, data: encodeFunctionData({ abi: VB, functionName: 'getTransferValidator' }) });
+    const validator = v.result && v.result.length >= 66 ? '0x' + v.result.slice(26, 66) : null;
+    if (!validator || /^0x0{40}$/.test(validator)) return false;
+    const r = await rpcCall(k, { from: token, to: validator, data: encodeFunctionData({ abi: VB, functionName: 'validateTransfer', args: [SEAPORT, PROBE_FROM, PROBE_TO, 0n] }) });
+    return !!(r.revert && r.revert.length >= 10);
+  }
+  // Drop rows whose collection blocks Seaport on that chain. Cached 20 min per collection+chain; fails open on RPC errors.
+  async function hideBlocked(env, col, rows, ctx) {
+    const chainsIn = [...new Set(rows.map(r => r.chain))]; const blocked = new Set();
+    await Promise.all(chainsIn.map(async k => {
+      const d = (col.deployments || []).find(x => x.chain === k); if (!d?.address) return;
+      const v = await cached(`vb:${k}:${lc(d.address)}`, VALIDATOR_TTL_S, async () => ({ blocked: await seaportBlocked(k, lc(d.address)) }), VALIDATOR_TTL_S, ctx).catch(() => null);
+      if (v?.blocked) blocked.add(k);
+    }));
+    return blocked.size ? rows.filter(r => !blocked.has(r.chain)) : rows;
+  }
   const message = p => ({ ...p, offer: p.offer.map(o => ({ ...o, identifierOrCriteria: BigInt(o.identifierOrCriteria), startAmount: BigInt(o.startAmount), endAmount: BigInt(o.endAmount) })), consideration: p.consideration.map(c => ({ ...c, identifierOrCriteria: BigInt(c.identifierOrCriteria), startAmount: BigInt(c.startAmount), endAmount: BigInt(c.endAmount) })), startTime: BigInt(p.startTime), endTime: BigInt(p.endTime), salt: BigInt(p.salt), counter: BigInt(p.counter) });
   const orderHash = p => hashStruct({ data: message(p), primaryType: 'OrderComponents', types: TYPES });
   const domain = k => ({ name: 'Seaport', version: '1.6', chainId: chains[k].chainId, verifyingContract: SEAPORT });
@@ -131,7 +169,7 @@ export function makeNative({ CFG, chains, lc, bad, ADDR, HASH, getCollection, fe
     return per.flat();
   }
   // Build the public listing rows. checkLive=false is used right after the cron sweep (which just validated every order).
-  async function compute(env, col, checkLive = true) {
+  async function compute(env, col, checkLive = true, ctx) {
     const recs = await records(env, col); const out = [];
     await Promise.all(recs.map(async r => {
       const rec = await env.COLLECTIONS.get(r.name, 'json'); if (!rec) return;
@@ -141,7 +179,8 @@ export function makeNative({ CFG, chains, lc, bad, ADDR, HASH, getCollection, fe
       }
       out.push({ source: 'multisea', chain: r.chain, id: Number(rec.parameters.offer[0].identifierOrCriteria), price: Number(rec.priceWei) / 1e18, currency: chains[r.chain].native, orderHash: rec.hash, protocolAddress: lc(SEAPORT), seller: rec.parameters.offerer, endTime: Number(rec.parameters.endTime) });
     }));
-    return out.sort((a, b) => a.chain.localeCompare(b.chain) || a.id - b.id || a.orderHash.localeCompare(b.orderHash));
+    const shown = await hideBlocked(env, col, out, ctx);
+    return shown.sort((a, b) => a.chain.localeCompare(b.chain) || a.id - b.id || a.orderHash.localeCompare(b.orderHash));
   }
   // Public listings for a collection: the cron-precomputed KV copy when present (purged on every write), else built live
   // with on-chain validation. Edge-cached 60s fresh + 240s stale-while-revalidate.
@@ -150,8 +189,8 @@ export function makeNative({ CFG, chains, lc, bad, ADDR, HASH, getCollection, fe
     return cached(`n:${slug}`, 60, async () => {
       const pre = await env.COLLECTIONS.get('nl:' + slug, 'json').catch(() => null);
       const now = Date.now();
-      if (pre?.at && now - pre.at < PRE_MAX_AGE_MS && Array.isArray(pre.listings)) return pre.listings.filter(l => l.endTime * 1000 > now);
-      return compute(env, col);
+      if (pre?.at && now - pre.at < PRE_MAX_AGE_MS && Array.isArray(pre.listings)) return hideBlocked(env, col, pre.listings.filter(l => l.endTime * 1000 > now), ctx);
+      return compute(env, col, true, ctx);
     }, 30, ctx);
   }
   // Cron (after sweep): store each collection's listings in KV 'nl:<slug>'. Written only on change or when older than 1h.
