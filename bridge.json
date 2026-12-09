@@ -62,7 +62,7 @@
    "explorer": "https://apescan.io",
    "factory": "0x9759c90f4180bE3B502EA4D8E5d820CC888eF4E5",
    "factoryV4": null,
-   "factoryV5": null,
+   "factoryV5": "0xf35e6232F07f35b23423A1d56D88D87FD55eaAc9",
    "refuel": "0xc12FcB2107fF871f8F48c715f02e72c74B458da9",
    "endpoint": "0x6F475642a6e85809B1c36Fa62763669b1b48DD5B",
    "dvns": {
@@ -112,12 +112,10 @@
   }
  },
  "collections": [],
- "pausedChains": {
-  "apechain": "ApeChain has paused bridges"
- },
+ "pausedChains": {},
  "_factoryV4": "factoryV4: MultiSeaFactoryV4 (wire() writes LayerZero Labs + Horizen, 2 required). Recorded Dec 5, 2026 after on-chain verification. New listings, prepays and the worker pipeline use it; `factory` and priorFactories still resolve existing listings. ApeChain stays null until it restarts and V4 is deployed there. dvns/endpoint: the 2-of-2 check (worker + bridge page).",
  "solanaMirrors": {
-  "_note": "Solana as a bridge mirror chain (MultiSeaFactoryV5 + MultiSeaSolanaGateway). Recorded Dec 6, 2026 after on-chain verification of the 10 V5 steps and Solana set_gateway + nonce links on Ethereum, Base, BNB and Robinhood. ApeChain stays null until it restarts and V5 is deployed there. Addresses: config/bridgev5-deployed.json.",
+  "_note": "Solana as a bridge mirror chain (MultiSeaFactoryV5 + MultiSeaSolanaGateway). Recorded Dec 6, 2026 after on-chain verification of the 10 V5 steps and Solana set_gateway + nonce links on Ethereum, Base, BNB and Robinhood; ApeChain recorded Dec 8, 2026 after the same checks. Addresses: config/bridgev5-deployed.json.",
   "enabled": true,
   "eid": 30168,
   "programId": "ELFn27BHnJV5MxtpwsZSebgfjRqFwfHEf2Ar3gzGD2LH",
@@ -132,10 +130,10 @@
   "gateways": {
    "ethereum": "0x5735d222102C35cEF5013c8351Ba7a297b64231F",
    "base": "0x836b237ff836bA62436e3D08049782c60b3155DD",
-   "apechain": null,
+   "apechain": "0x3AB76769FB82c3E643218C5D061226685c355758",
    "bnb": "0x64A64dB524EB07A53E2460109c773449cBD15655",
    "robinhood": "0x47C01aFF38B0eBeB45121155E0389F3F7d93B8b7"
   }
  },
- "_factoryV5": "factoryV5: MultiSeaFactoryV5 (Solana bridge mirrors; Labs + Horizen on EVM mesh and each Solana gateway). Recorded Dec 6, 2026 after on-chain verification. New listings, prepays and the worker pipeline use it where recorded; factoryV4 / factory / priorFactories still resolve existing listings. ApeChain stays null. solanaMirrors.enabled is true; gateways per chain are under solanaMirrors.gateways. Deployers: config/bridgev5-deployed.json."
+ "_factoryV5": "factoryV5: MultiSeaFactoryV5 (Solana bridge mirrors; Labs + Horizen on EVM mesh and each Solana gateway). Recorded Dec 6, 2026 after on-chain verification. New listings, prepays and the worker pipeline use it where recorded; factoryV4 / factory / priorFactories still resolve existing listings. ApeChain recorded Dec 8, 2026 after on-chain verification (factoryV5 0xf35e6232F07f35b23423A1d56D88D87FD55eaAc9; V4 is not deployed there, V5 includes its steps). solanaMirrors.enabled is true; gateways per chain are under solanaMirrors.gateways. Deployers: config/bridgev5-deployed.json."
 }
