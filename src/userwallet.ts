@@ -125,7 +125,7 @@ async function attachTimes(list: Nft[], owner: string) {
 export function mountUserWallet(root: HTMLElement, address: Hex) {
   const allChains = [...FW_CHAINS, 'abstract'];
   const S = { balances: [] as Bal[], rates: null as UsdRates | null, nfts: null as Nft[] | null, note: '', cursors: {} as Record<string, string>, insightPage: {} as Record<string, number>, busy: false, receive: false, chain: '', col: '', sort: 'recent' as 'recent' | 'minted' | 'az',
-    prof: undefined as ProfileWallets | null | undefined, mine: [] as Bal[], wal: '', add: /^#add-(solana|wallet)$/.test(location.hash), pending: '' , lnErr: '', lnBusy: '',
+    prof: undefined as ProfileWallets | null | undefined, mine: [] as Bal[], per: {} as Record<string, { w: Hex; native: bigint }[]>, wal: '', add: /^#add-(solana|wallet)$/.test(location.hash), pending: '' , lnErr: '', lnBusy: '',
     listRows: {} as Record<string, ListingRow[]>, nativeCfg: {} as Record<string, { seaport?: string; chains?: Record<string, { chainId: number; native: string }> } | null> };
   const me0 = address.toLowerCase();
   const isMe = () => !!wallet.address && wallet.address.toLowerCase() === me0;
@@ -301,6 +301,7 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
       ? Promise.all(ws.map(a => readClient(k).getBalance({ address: a }).then((native: bigint) => ({ native, tokens: [], ok: true } as ChainBal)).catch(() => ({ native: null, tokens: [], ok: false } as ChainBal))))
       : chainBalances(k as FwChain, ws)));
     S.balances = allChains.map((k, i) => price(k, sumBal(per[i])));
+    S.per = Object.fromEntries(allChains.map((k, i) => [k, ws.map((w, j) => ({ w, native: per[i][j]?.native || 0n }))]));
     S.mine = mi < 0 ? [] : allChains.map((k, i) => price(k, per[i][mi]));
     await nftTask; await solTask; await loadSellData().catch(() => {}); S.busy = false; draw();
   }
@@ -337,7 +338,8 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
         const c = S.balances.find(c => c.k === k); const rows: string[] = [];
         if (c?.bal.native) rows.push(`<div class="fwtok"><b>${fmt(c.bal.native)} ${esc(chains[k].native)}</b></div>`);
         (TOKENS[k as FwChain] || []).forEach((t, i) => { const v = c?.bal.tokens[i]; if (v) rows.push(`<div class="fwtok"><b>${fmt(v, t.decimals)} ${esc(t.symbol)}</b></div>`); });
-        return `<div class="fwch" data-chain="${k}"><div class="chh"><span class="chn">${logo(k)}${esc(chains[k].name)}</span><span class="chv">${c ? fmtUsd(c.usd) : '…'}</span></div>${rows.join('') || `<div class="mut small">${!c ? 'Loading…' : !c.bal.ok ? 'Couldn’t read this chain' : 'Empty'}</div>`}${c && c.bal.tokens.some(v => v == null) ? '<div class="mut small">Some token balances unavailable</div>' : ''}${k === 'abstract' ? '<div class="mut small">Native coin only</div>' : ''}</div>`;
+        const tap = me && !!c?.bal.native;
+        return `<div class="fwch${tap ? ' tap' : ''}" data-chain="${k}"${tap ? ` data-bridge="${k}" role="button" tabindex="0" aria-label="Bridge ${esc(chains[k].native)} from ${esc(chains[k].name)}"` : ''}><div class="chh"><span class="chn">${logo(k)}${esc(chains[k].name)}</span><span class="chv">${c ? fmtUsd(c.usd) : '…'}</span></div>${rows.join('') || `<div class="mut small">${!c ? 'Loading…' : !c.bal.ok ? 'Couldn’t read this chain' : 'Empty'}</div>`}${c && c.bal.tokens.some(v => v == null) ? '<div class="mut small">Some token balances unavailable</div>' : ''}${k === 'abstract' ? '<div class="mut small">Native coin only</div>' : ''}</div>`;
       }).join('')}</div></section>
       <section class="fwcard fwsec"><div class="sechd"><h3>NFTs${S.nfts ? ' · ' + visible().length + (visible().length !== S.nfts.length ? ' of ' + S.nfts.length : '') : ''}</h3><div class="nfttools"><select class="sort" data-uw-sort aria-label="Sort NFTs">${[['recent', 'Most recent'], ['minted', 'Recently minted'], ['az', 'A–Z']].map(([v, n]) => `<option value="${v}" ${S.sort === v ? 'selected' : ''}>${n}</option>`).join('')}</select><button class="fwrbtn" data-uw="refresh" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Checking…' : 'Refresh'}</button></div></div>
       ${S.nfts?.length && multi() ? `<div class="chips">${[['', 'All wallets'], ...evmWallets().map(w => [w, short(w)]), ...solWallets().map(w => [w, shortSol(w)])].map(([w, l]) => `<button type="button" class="chip ${S.wal === w ? 'on' : ''}" data-nft-wal="${esc(w)}">${w ? `<img class="chipico" src="/logos/${w.startsWith('0x') ? 'ethereum' : 'solana'}.svg" alt="">` : ''}${esc(l)} <em>${(S.nfts || []).filter(n => !w || n.wallet === w).length}</em></button>`).join('')}</div>` : ''}
@@ -515,6 +517,8 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
       }
       return;
     }
+    const br = (e.target as HTMLElement).closest<HTMLElement>('[data-bridge]');
+    if (br) { e.preventDefault(); bridge(br.dataset.bridge!); return; }
     const lb = (e.target as HTMLElement).closest<HTMLElement>('[data-uwl]');
     if (lb) { e.preventDefault(); const a = lb.dataset.uwl!;
       if (a === 'add') { S.add = true; S.lnErr = ''; draw(); return; }
@@ -547,6 +551,11 @@ export function mountUserWallet(root: HTMLElement, address: Hex) {
       await attachTimes((S.nfts || []).filter(n => n.wallet === w), w);
     } catch (e) { S.note = `Couldn't load more NFTs on ${chains[ck].name}: ${friendly(e)}`; } draw(); }
   });
+  function bridge(k: string) {
+    if (!isMe()) return;
+    import('./coinbridge').then(m => m.openBridge({ k, user: getAddress(address), evm: evmWallets().map(w => getAddress(w)), sol: solWallets(), others: S.per[k] || [], onDone: () => load(true) }));
+  }
+  root.addEventListener('keydown', e => { const t = (e.target as HTMLElement).closest<HTMLElement>('[data-bridge]'); if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); bridge(t.dataset.bridge!); } });
   onWallet(() => draw()); onSol(() => draw()); loadProfile(address).then(draw); draw();
   cacheGet<{ nfts: Nft[]; cursors?: Record<string, string>; insightPage?: Record<string, number> }>('ms:wnfts:' + me0).then(hit => {
     if (!hit?.nfts?.length || S.nfts) return;

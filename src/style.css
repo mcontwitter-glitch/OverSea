@@ -831,3 +831,5 @@ body.embedbody #app{min-height:100vh}
 .perpsframe{display:block;width:100%;height:calc(100vh - 150px);min-height:620px;border:0;background:#0D1117;border-radius:12px;margin-top:12px}
 .tabs{overflow-x:auto;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}.tabs button{white-space:nowrap;flex:none}
 @media(max-width:600px){.tabs{gap:16px}}
+.fwch.tap{cursor:pointer;transition:border-color .15s}.fwch.tap:hover,.fwch.tap:focus-visible{border-color:#45bdfa88;outline:none}
+.cbr .cbchips{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.cbr .cbchips .chip .cl{width:16px;height:16px}.cbr .cbchips .chip.off{opacity:.45}.cbr .cbchips .chip em:empty{display:none}.cbr .cbwarn{color:#f0b35a}.cbr select{width:100%;background:transparent;color:inherit;border:0;font-size:16px}.cbr .uwsend-selected .cl{width:32px;height:32px}
