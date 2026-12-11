@@ -32,7 +32,9 @@ import { collectionTransfers, insightOn } from './insight';
 import { makeRpc, rpcTransfers, annotateSales, assemble, escrowSet, unpairedBridges, applyLegs, type Raw, type Row, type Kv, type Leg } from './activitycore';
 const perf: Record<string, number> = ((window as any).__msPerf ??= {}); const t0 = performance.now();
 
-type Chain = { name: string; chainId: number; native: string; openseaSlug: string | null; explorer: string; note?: string };
+type Chain = { name: string; chainId: number; native: string; openseaSlug: string | null; openseaLinkSlug?: string; explorer: string; note?: string };
+// OpenSea link slug: the API slug, or a link-only slug for chains whose OpenSea API support is not used (BNB: "bsc").
+const osLinkSlug = (chain: string) => chains[chain]?.openseaSlug || chains[chain]?.openseaLinkSlug || null;
 type Item = { id: number; name: string; image: string; attrs: [string, string][]; score: number; rank: number; color?: string };
 type Listing = { chain: string; id: number; price: number; currency: string; priceEth?: number | null; orderHash: string; protocolAddress: string; seller?: string; source?: 'opensea' | 'multisea' };
 type Loc = { chain: string; owner: string; also?: { chain: string; owner: string }[] };
@@ -89,7 +91,7 @@ const thumbUrl = (id: number, tier: 's' | 'm' = 's') => (DYN ? imageSrc(itemIdx.
 const thumb = (it: Item, eager = false, size = 384) => DYN ? dynImg(it, eager, size) : `<img src="${thumbUrl(it.id)}" width="${size}" height="${size}" alt="${esc(nftTitle(it.name, it.id))}" decoding="async" ${eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} data-p="${it.image}" data-g="-1" onerror="window.__imgFallback(this)">`;
 (window as any).__imgFallback = (el: HTMLImageElement) => { const g = +el.dataset.g! + 1; if (g === 0 && el.dataset.hi) { el.removeAttribute('data-hi'); } if (g < gw.length) { el.dataset.g = String(g); el.src = gw[g] + el.dataset.p; } else el.classList.add('broken'); };
 const ago = (ts: number | null) => { if (!ts) return '-'; const s = Date.now() / 1000 - ts; return s < 3600 ? `${Math.max(1, Math.floor(s / 60))}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`; };
-const osUrl = (chain: string, id: number) => { const dep = COL.deployments.find(d => d.chain === chain); const s = chains[chain]?.openseaSlug; return dep && s ? `https://opensea.io/item/${s}/${dep.address.toLowerCase()}/${id}` : null; };
+const osUrl = (chain: string, id: number) => { const dep = COL.deployments.find(d => d.chain === chain); const s = osLinkSlug(chain); return dep && s ? `https://opensea.io/item/${s}/${dep.address.toLowerCase()}/${id}` : null; };
 
 async function j<T>(f: string, d: T): Promise<T> { try { const r = await fetch(DATA + f); return r.ok ? await r.json() : d; } catch { return d; } }
 // First paint loads only compact data; activity is fetched when its tab is opened.
@@ -628,7 +630,7 @@ function chainsView() {
   return `<div class="ctab">${COL.deployments.map(d => { const p = pc[d.chain]; const c = chains[d.chain]; return `<div class="cc">${logo(d.chain, 'cl lg')}<div><h3>${c.name} ${(d as any).original ? '<i class="tag">original</i>' : ''} ${c.note ? `<i class="need">${esc(c.note)}</i>` : ''}</h3>
     <a class="mono" href="${c.explorer}/address/${d.address}" target="_blank" rel="noopener">${d.address}</a>
     ${p?.ok ? `<div class="kv"><span>Held (ownerOf)</span><b>${p.minted}</b><span>In vault/escrow</span><b>${p.inEscrow}</b><span>Live on chain</span><b>${p.live}</b><span>Holders</span><b>${p.holders}</b><span>Transfers indexed</span><b>${p.transfers ?? '-'}${p.historyComplete ? '' : ' (partial)'}</b><span>Seaport sales</span><b>${p.sales}</b></div>` : `<div class="mut">${esc(p?.error || 'no data')}</div>`}
-    ${c.openseaSlug ? `<a class="os" target="_blank" rel="noopener" href="https://opensea.io/assets/${c.openseaSlug}/${d.address}">View on OpenSea ↗</a>` : ''}</div></div>`; }).join('')}
+    ${osLinkSlug(d.chain) ? `<a class="os" target="_blank" rel="noopener" href="https://opensea.io/assets/${osLinkSlug(d.chain)}/${d.address}">View on OpenSea ↗</a>` : ''}</div></div>`; }).join('')}
     ${solState ? `<div class="cc">${logo('solana', 'cl lg')}<div><h3>Solana <i class="tag">Metaplex Core</i></h3>
     <a class="mono" href="https://solscan.io/account/${esc(solState.collection)}" target="_blank" rel="noopener">${esc(solState.collection)}</a>
     <div class="kv"><span>Copies created</span><b>${solState.created}</b><span>In Solana escrow</span><b>${solState.locked}</b><span>Live on chain</span><b>${solState.active.size}</b><span>Holders</span><b>${new Set(solState.active.values()).size}</b></div>
@@ -663,7 +665,7 @@ function modal(id: number) {
   const it = itemById(id); if (!it) return;
   const loc = owners[id]; const l = listMap.get(id);
   const T = traits.traits as Record<string, { value: string; count: number; pct: number }[]>;
-  const osLinks = deployedChains.filter(c => chains[c].openseaSlug).map(c => `<a class="osl ${loc?.chain === c ? 'cur' : ''}" href="${osUrl(c, id)}" target="_blank" rel="noopener">${logo(c)} ${chains[c].name}</a>`).join('');
+  const osLinks = deployedChains.filter(c => osLinkSlug(c)).map(c => `<a class="osl ${loc?.chain === c ? 'cur' : ''}" href="${osUrl(c, id)}" target="_blank" rel="noopener">${logo(c)} ${chains[c].name}</a>`).join('');
   const m = document.createElement('div'); m.className = 'modal';
   m.innerHTML = `<div class="mbox"><button class="x mx">✕</button>${DYN ? `<div class="mimg">${dynImg(it, true, 768)}</div>` : `<div class="mimg" style="background:${it.color}"><img src="${thumbUrl(id)}" width="768" height="768" alt="" class="lo"><img src="${thumbUrl(id, 'm')}" width="768" height="768" alt="${esc(nftTitle(it.name, it.id))}" class="hi" onload="this.classList.add('in')" onerror="this.onerror=null;this.src='${gw[0]}${it.image}'"></div>`}<div class="minfo">
     <div class="mcol">${esc(COL.name)}</div><h2>${nftNameHtml(it.name, id)}</h2>${shareBtns(COL.slug, nftTitle(it.name, id), id)}
