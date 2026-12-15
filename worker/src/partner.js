@@ -273,7 +273,12 @@ export function makePartner({ LP, chains, lc, bad, ADDR, HASH, admins, requireSe
       }
       if (M === 'POST' && p[2] === 'delist' && p.length === 4) {
         const slug = p[3];
-        const d = await kvj(env, 'ldrop:' + slug); if (!d) bad('no such drop', 404);
+        const d = await kvj(env, 'ldrop:' + slug);
+        if (!d) { // plain marketplace collection (no launchpad drop): delist col: directly
+          const c = await kvj(env, 'col:' + slug); if (!c) bad('no such drop or collection', 404);
+          await put(env, 'col:' + slug, { ...c, status: 'delisted', delistedAt: new Date(now()).toISOString(), delistedBy: s.address });
+          return { ok: true, status: 'delisted', slug };
+        }
         const live = { ...d, status: 'delisted', delistedAt: new Date(now()).toISOString(), delistedBy: s.address };
         await put(env, 'ldrop:' + slug, live);
         const col = await kvj(env, 'col:' + slug);

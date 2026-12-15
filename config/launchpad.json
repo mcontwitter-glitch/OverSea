@@ -114,7 +114,7 @@
   },
   "mainnet": {
     "_note": "MAINNET deployment (live). Factory owner = deployer 0xb19f\u202696b1 until step 24 (timelock acceptOwnership, 48 h delay) runs on each chain; pendingOwner = that chain's timelock. Drop approvals are EIP-712 signatures from `approver` (no transaction).",
-    "approver": "0xb19f00e095b1387061d73751c772bba848d196b1",
+    "approver": "0xdd18e947f2f039fab9c0bBCe27438011e459eaa1",
     "timelockProposer": "0xb19f00e095b1387061d73751c772bba848d196b1",
     "timelockExecutor": "0xb19f00e095b1387061d73751c772bba848d196b1",
     "timelockDelaySec": 172800,
@@ -213,7 +213,7 @@
     "dropApprovals": true,
     "deployer": "0xb19f00e095b1387061d73751c772bba848d196b1"
   },
-  "approver": "0xb19f00e095b1387061d73751c772bba848d196b1",
+  "approver": "0xdd18e947f2f039fab9c0bBCe27438011e459eaa1",
   "agentDrops": {
     "_note": "ERC-463N7 agent drops (AgentDropFactory, ERC-463N7 repo). OFF until factories are deployed and verified. Single-chain; Death skill only where ORA's AIOracle (0x0A0f4321214BB6C7811dD8a71cF587bdaF03f0A0) is deployed per github.com/ora-io/OAO.",
     "enabled": false,

@@ -125,7 +125,7 @@ export const configHash = p => keccak256(encodeAbiParameters(INIT_T, [{ ...p, fe
 export const SOL_SWITCH_TITLE = 'MultiSea: turn Solana on';
 /** The text MC's wallet signs on /deploy-solana (free signature, no transaction). */
 export const solSwitchMessage = (programId, issued) => `${SOL_SWITCH_TITLE}\nProgram: ${programId}\nIssued: ${issued}`;
-export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSession, isDropOnChain, onDeployed, verifySolana, resnapAuto, now = () => Date.now() }) {
+export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSession, isDropOnChain, onDeployed, verifySolana, resnapAuto, autoApprove = null, now = () => Date.now() }) {
   // Solana switch: config/launchpad.json solana.programId (tests / staging) or the KV record written by POST /launchpad/solana/enable
   // after MC's signed "Turn Solana on" and the on-chain check. Until then SOLP is null: Solana drops are refused.
   let SOLP = LP.solana?.programId || null; let solAt = 0; let solRec = null;
@@ -476,13 +476,28 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
         if ((await K.get('ldrop:' + d.slug)) || (await K.get('lpending:' + d.slug)) || (await K.get('col:' + d.slug))) bad('slug already used');
         if (resnapAuto) d = await resnapAuto(env, d);
         for (const [i, ph] of (d.phases || []).entries()) if (ph.kind === 'allowlist' && !(d.allowlists || {})[i]?.length) bad(`phase ${i + 1}: allowlist is empty`);
-        const rec = { ...d, kind: 'drop', submitter: s.address, status: 'pending', submittedAt: new Date(now()).toISOString() };
+        let rec = { ...d, kind: 'drop', submitter: s.address, status: 'pending', submittedAt: new Date(now()).toISOString() };
+        // Auto-approve (light checks). Blocked wallets are refused; failed checks -> review queue with flagReason.
+        if (autoApprove) {
+          if (await autoApprove.isBlocked(K, s.address)) bad('this wallet cannot submit drops', 403);
+          const chk = await autoApprove.checkDrop(env, rec, s.address).catch(e => ({ ok: false, reasons: ['automatic checks failed: ' + String(e?.message || e).slice(0, 80)] }));
+          await autoApprove.bumpCap(K, 'lp', s.address);
+          if (chk.ok) {
+            for (const [i, list] of Object.entries(rec.allowlists || {})) await K.put(`lallow:${rec.slug}:${i}`, JSON.stringify(list));
+            const a = { ...rec, allowlists: undefined, status: 'approved', approvedBy: 'auto', approvedAt: new Date(now()).toISOString(), autoApproved: true };
+            await K.put('ldrop:' + a.slug, JSON.stringify(a));
+            if (!(await K.get('ldrop:' + a.slug))) bad('Submission could not be saved. Please try again.', 503);
+            console.log(JSON.stringify({ ev: 'launchpad-submit', slug: a.slug, key: 'ldrop:' + a.slug, submitter: s.address, auto: true }));
+            return { ok: true, status: 'approved', slug: a.slug, autoApproved: true };
+          }
+          rec = { ...rec, flagReason: chk.reasons.join('; ') };
+        }
         const key = 'lpending:' + d.slug;
         await K.put(key, JSON.stringify(rec));
         const saved = await K.get(key);
         if (!saved) bad('Submission could not be saved. Please try again.', 503);
         console.log(JSON.stringify({ ev: 'launchpad-submit', slug: d.slug, key, submitter: s.address }));
-        return { ok: true, status: 'pending', slug: d.slug, key };
+        return { ok: true, status: 'pending', slug: d.slug, key, ...(rec.flagReason ? { flagReason: rec.flagReason } : {}) };
       }
       if (M === 'GET' && p[1] === 'mine' && p.length === 2) { // the signed-in creator's own drops (submitter is never public)
         const s = await requireSession(req, env); const l = await K.list({ prefix: 'ldrop:' });

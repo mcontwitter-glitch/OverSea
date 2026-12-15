@@ -15,7 +15,7 @@ type Row = { chain: string; address: string };
 let rows: Row[] = [{ chain: 'ethereum', address: '' }];
 let esc_rows: Row[] = [];
 const up: Record<string, string> = {};
-let msg = ''; let msgCls = 'mut'; let done = ''; let busy = false; let upBusy = 0;
+let msg = ''; let msgCls = 'mut'; let done = ''; let doneStatus = ''; let busy = false; let upBusy = 0;
 const checks = new Map<number, { cls: string; text: string }>();
 
 function loadDraft(): Record<string, string> {
@@ -96,7 +96,7 @@ function render(initFields?: Record<string, string>) {
   subform.innerHTML = `
   <h2>Submit a collection</h2><p class="mut">List your multichain ERC-721 collection on MultiSea. Connect the wallet that deployed or owns it, then sign a message to prove it (Sign-In With Ethereum). An admin reviews every submission.</p>
   ${off ? soon('Submitting') : ''}
-  ${done ? `<div class="okbox">✓ <b>${esc(done)}</b> was saved for review (pending:${esc(done)}). MultiSea will review it — you can close this page.</div>` : ''}
+  ${done ? (doneStatus === 'approved' ? `<div class="okbox">✓ <b>${esc(done)}</b> is approved and listed on MultiSea: <a href="/c/${esc(done)}">/c/${esc(done)}</a></div>` : `<div class="okbox">✓ <b>${esc(done)}</b> was saved and is under review. MultiSea will review it — you can close this page.</div>`) : ''}
   <fieldset ${off ? 'disabled' : ''}>
    <div class="two"><label>Project name<input name="name" maxlength="60" required></label><label>Slug <span class="mut small">multisea.io/c/<b class="slugpv">your-slug</b></span><input name="slug" pattern="[a-z0-9-]{3,40}" maxlength="40" placeholder="lowercase-with-dashes" required></label></div>
    <label>Description<textarea name="description" rows="4" maxlength="1000"></textarea></label>
@@ -110,7 +110,7 @@ function render(initFields?: Record<string, string>) {
    ${esc_rows.map((r, i) => `<div class="crow"><select data-erow="${i}" data-k="chain">${chainOpts(r.chain)}</select><input data-erow="${i}" data-k="address" placeholder="0x… escrow" value="${esc(r.address)}"><button type="button" class="x" data-erm="${i}">✕</button></div>`).join('')}
    <button type="button" class="pill" data-act="addesc">+ Add escrow</button>
    <p class="msg ${msgCls}">${esc(msg)}</p>
-   <button class="bbtn go" type="button" data-act="submit" ${busy ? 'disabled' : ''}>${busy ? 'Submitting…' : wallet.address ? (getSession() ? 'Submit for review' : 'Sign in & submit') : 'Connect wallet to submit'}</button>
+   <button class="bbtn go" type="button" data-act="submit" ${busy ? 'disabled' : ''}>${busy ? 'Submitting…' : wallet.address ? (getSession() ? 'Submit' : 'Sign in & submit') : 'Connect wallet to submit'}</button>
   </fieldset>`;
   if (initFields) restore(initFields);
   mountLP();
@@ -226,7 +226,7 @@ subform.addEventListener('click', async e => {
         }
         if (ok === true) checks.set(i, { cls: 'ok', text: '✓ ERC-721' });
       }
-      msg = getSession() ? 'Submitting for review…' : 'Check your wallet to sign…';
+      msg = getSession() ? 'Submitting…' : 'Check your wallet to sign…';
       rerender();
       const j = await api('/submit', {
         auth: true,
@@ -239,7 +239,7 @@ subform.addEventListener('click', async e => {
         },
       });
       if (!j?.slug) throw new Error('Server did not confirm the submission. Please try again.');
-      done = j.slug; msg = ''; msgCls = 'mut'; busy = false;
+      done = j.slug; doneStatus = String(j.status || 'pending'); msg = ''; msgCls = 'mut'; busy = false;
       rows = [{ chain: 'ethereum', address: '' }]; esc_rows = [];
       delete up.logo; delete up.banner; checks.clear(); resetPicks();
       sessionStorage.removeItem(DKEY);

@@ -10,6 +10,7 @@ import { makeNative, NATIVE_FEE_BPS } from './native.js';
 import { makeOffers } from './offers.js';
 import { makeGrowth } from './growth.js';
 import { makeLaunchpad } from './launchpad.js';
+import { makeAutoApprove } from './autoapprove.js';
 import { makePartner, lookupPartnerOrigins, partnerCorsHeaders } from './partner.js';
 import { makeHolderAllow } from './holderallow.js';
 import { verifySolanaSetup } from './solswitch.js';
@@ -434,6 +435,7 @@ const isDropOnChain = async (k, factory, drop) => { const c = chains[k]; if (!c)
   if (await pc.readContract({ address: factory, abi: abi('isDrop'), functionName: 'isDrop', args: [drop] }).catch(() => false)) return true;
   return pc.readContract({ address: factory, abi: abi('isPacks'), functionName: 'isPacks', args: [drop] }).catch(() => false); };
 let _launchpad; let _launchpadT;
+let _aa; const autoApprove = () => (_aa ??= makeAutoApprove({ lc, staticNames: CFG.collections.map(c => c.name) }));
 // Staging Worker (multisea-api-staging): LP_NETWORK = 'testnet' swaps in the testnet factories / escrows / chains.
 const TCH = Object.fromEntries(Object.entries(LPT0.chains).map(([k, c]) => [k, { chainId: c.chainId, rpc: c.rpc, name: c.name, native: c.native, explorer: c.explorer }]));
 const isDropOnTestnet = async (k, factory, drop) => { const c = TCH[k]; if (!c) return false; const pc = createPublicClient({ transport: http(c.rpc) });
@@ -442,7 +444,7 @@ const isDropOnTestnet = async (k, factory, drop) => { const c = TCH[k]; if (!c) 
   return pc.readContract({ address: factory, abi: abi('isPacks'), functionName: 'isPacks', args: [drop] }).catch(() => false); };
 const launchpad = env => env?.LP_NETWORK === 'testnet'
   ? (_launchpadT ??= makeLaunchpad({ LP: { ...LP, ...LPT0.worker, approver: LPT0.worker.approver ?? LPT0.approver ?? null, platformFeeBps: LPT0.platformFeeBps }, chains: TCH, lc, bad, ADDR, admins, requireSession, isDropOnChain: isDropOnTestnet, resnapAuto }))
-  : (_launchpad ??= makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSession, isDropOnChain, verifySolana: programId => verifySolanaSetup({ programId, LP, chains }), onDeployed: (env, d, chain, addr) => bridgeAuto().enqueue(env, d, chain, addr), resnapAuto }));
+  : (_launchpad ??= makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSession, isDropOnChain, verifySolana: programId => verifySolanaSetup({ programId, LP, chains }), onDeployed: (env, d, chain, addr) => bridgeAuto().enqueue(env, d, chain, addr), resnapAuto, autoApprove: autoApprove() }));
 let _partner; const partner = () => (_partner ??= makePartner({ LP, chains, lc, bad, ADDR, HASH, admins, requireSession, launchpad: launchpad(), growth: growth(), now: () => Date.now() }));
 const linkBridge = (...a) => makeLinkBridge({ chains, lc, saveCollectionPatch })(...a);
 const publishBridged0 = (...a) => makePublishBridged({ lc, linkBridge })(...a);
@@ -642,13 +644,29 @@ async function handle(req, env, url, ctx) {
     }
     const logo = str(b.logo, 120); if (logo && !MEDIA.test(logo)) bad('Invalid logo upload reference — please re-upload');
     const banner = str(b.banner, 120); if (banner && !MEDIA.test(banner)) bad('Invalid banner upload reference — please re-upload');
-    const rec = { slug, name, description: str(b.description, 1000), ...cleanLinks(b), logo, banner, deployments: checked, escrow, submitter: s.address, status: 'pending', submittedAt: new Date().toISOString() };
+    let rec = { slug, name, description: str(b.description, 1000), ...cleanLinks(b), logo, banner, deployments: checked, escrow, submitter: s.address, status: 'pending', submittedAt: new Date().toISOString() };
+    // Auto-approve (light checks + contract code). Blocked wallets are refused; failed checks -> review queue with flagReason.
+    const AA = autoApprove();
+    if (await AA.isBlocked(env.COLLECTIONS, s.address)) bad('this wallet cannot submit collections', 403);
+    const hasCode = async (chain, address) => { const r = await rpcExec(chain, 'eth_getCode', [address, 'latest']); return !!r.result && r.result !== '0x' && r.result.length > 2; };
+    const chk = await AA.checkSubmission(env, rec, s.address, hasCode).catch(e => ({ ok: false, reasons: ['automatic checks failed: ' + String(e?.message || e).slice(0, 80)] }));
+    await AA.bumpCap(env.COLLECTIONS, 'sub', s.address);
+    if (chk.ok) {
+      const col = { ...rec, status: 'approved', approvedBy: 'auto', approvedAt: new Date().toISOString(), autoApproved: true };
+      await env.COLLECTIONS.put('col:' + slug, JSON.stringify(col));
+      if (!(await env.COLLECTIONS.get('col:' + slug))) bad('Submission could not be saved. Please try again.', 503);
+      for (const d of col.deployments) await env.COLLECTIONS.put('idx:' + d.chain + ':' + d.address, slug);
+      const linked = await linkBridge(env, slug, col).catch(e => { console.log('bridge link failed', e?.message); return null; });
+      console.log(JSON.stringify({ ev: 'collection-submit', slug, key: 'col:' + slug, submitter: s.address, auto: true }));
+      return { ok: true, status: 'approved', slug, autoApproved: true, collection: linked || col };
+    }
+    rec = { ...rec, flagReason: chk.reasons.join('; ') };
     const key = 'pending:' + slug;
     await env.COLLECTIONS.put(key, JSON.stringify(rec));
     const saved = await env.COLLECTIONS.get(key);
     if (!saved) bad('Submission could not be saved. Please try again.', 503);
     console.log(JSON.stringify({ ev: 'collection-submit', slug, key, submitter: s.address }));
-    return { ok: true, status: 'pending', slug, key };
+    return { ok: true, status: 'pending', slug, key, ...(rec.flagReason ? { flagReason: rec.flagReason } : {}) };
   }
 
   // --- fees (Relay app fees + fee wallet balances): admins and the fee wallet only ---
@@ -771,6 +789,32 @@ async function handle(req, env, url, ctx) {
     const r = await relayFetch(env, rest + qs, init);
     const text = await r.text();
     return new Response(text, { status: r.status, headers: { 'content-type': r.headers.get('content-type') || 'application/json' } });
+  }
+
+  // --- admin: auto-approve kill switches + wallet blocklist ---
+  if (p[0] === 'admin' && p[1] === 'autoapprove') {
+    const s = await requireSession(req, env); if (!admins(env).includes(s.address)) bad('admin only', 403);
+    const K = env.COLLECTIONS; const AA = autoApprove();
+    if (M === 'GET' && p.length === 2) return AA.status(K);
+    if (M === 'POST' && p.length === 2) {
+      const b = await body();
+      for (const [f, key] of [['launchpad', 'lp:autoApprove'], ['submissions', 'sub:autoApprove']]) {
+        if (b?.[f] === undefined) continue;
+        if (b[f] !== 'on' && b[f] !== 'off') bad(f + ' must be on or off');
+        await K.put(key, b[f]);
+      }
+      return { ok: true, ...(await AA.status(K)) };
+    }
+    if (M === 'POST' && p[2] === 'blocklist' && p.length === 3) {
+      const b = await body(); const a = String(b?.address || '').trim();
+      const sol = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a);
+      if (!ADDR.test(a) && !sol) bad('address must be an EVM or Solana wallet');
+      const list = (await AA.blocklist(K)).filter(x => String(x).toLowerCase() !== a.toLowerCase());
+      if (!b?.remove) list.push(ADDR.test(a) ? lc(a) : a);
+      await K.put('aa:blocklist', JSON.stringify(list));
+      return { ok: true, ...(await AA.status(K)) };
+    }
+    bad('not found', 404);
   }
 
   // --- admin ---
