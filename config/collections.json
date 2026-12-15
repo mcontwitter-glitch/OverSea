@@ -118,7 +118,7 @@
     {
       "slug": "lil-foots",
       "name": "LIL FOOTS",
-      "description": "LiL Foots are the children of BIGFOOT404 LLC. One collection, same token IDs and metadata, living across six chains.",
+      "description": "LiL Foots are the children of BIGFOOT404 LLC. One collection, same token IDs and metadata, living across five chains.",
       "standard": "ERC721",
       "supply": 4404,
       "idStart": 1,
@@ -135,17 +135,13 @@
       "openseaSlug": null,
       "deployments": [
         {
-          "chain": "abstract",
-          "address": "0x22Fc5BB9810Ef92db35acCea463693331bcD0A8A",
+          "chain": "base",
+          "address": "0x1Ec054906b4A45DeBa936Aa88492D725cb06508e",
           "original": true
         },
         {
           "chain": "ethereum",
           "address": "0xf12476842cCbE4c7e6847eb67777f29f25419738"
-        },
-        {
-          "chain": "base",
-          "address": "0x1Ec054906b4A45DeBa936Aa88492D725cb06508e"
         },
         {
           "chain": "apechain",
@@ -162,9 +158,29 @@
       ],
       "escrow": [
         {
-          "chain": "abstract",
-          "address": "0xe81DdAB112137112B8FeeB853e22BC4c38F999e5",
-          "label": "Abstract vault"
+          "chain": "base",
+          "address": "0x145a8007FB91E4916D41f24C72Cb212c176b418d",
+          "label": "Base escrow"
+        },
+        {
+          "chain": "ethereum",
+          "address": "0x836b237ff836bA62436e3D08049782c60b3155DD",
+          "label": "Ethereum escrow"
+        },
+        {
+          "chain": "apechain",
+          "address": "0x64A64dB524EB07A53E2460109c773449cBD15655",
+          "label": "ApeChain escrow"
+        },
+        {
+          "chain": "bnb",
+          "address": "0x7898021b9a2efB81b84919166726e446B2c21A38",
+          "label": "BNB Chain escrow"
+        },
+        {
+          "chain": "robinhood",
+          "address": "0xB008e0e101E3d48f6Dc2DAfd59e921547DCC89d2",
+          "label": "Robinhood escrow"
         }
       ],
       "ordinals": {
