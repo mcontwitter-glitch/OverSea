@@ -1,0 +1,1 @@
+export{A as openSolConnect}from"./wallet-DeXdz_iJ.js";

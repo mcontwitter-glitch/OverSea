@@ -111,7 +111,37 @@
    }
   }
  },
- "collections": [],
+ "collections": [
+  {
+   "id": "lil-foots",
+   "slug": "lil-foots",
+   "mirrorsSlug": "lil-foots",
+   "name": "LIL FOOTS",
+   "native": "base",
+   "contracts": {
+    "base": "0x1Ec054906b4A45DeBa936Aa88492D725cb06508e",
+    "ethereum": "0xf12476842cCbE4c7e6847eb67777f29f25419738",
+    "apechain": "0x1Ec054906b4A45DeBa936Aa88492D725cb06508e",
+    "bnb": "0x1Ec054906b4A45DeBa936Aa88492D725cb06508e",
+    "robinhood": "0x1Ec054906b4A45DeBa936Aa88492D725cb06508e"
+   },
+   "escrows": {
+    "base": "0x145a8007FB91E4916D41f24C72Cb212c176b418d",
+    "ethereum": "0x836b237ff836bA62436e3D08049782c60b3155DD",
+    "apechain": "0x64A64dB524EB07A53E2460109c773449cBD15655",
+    "bnb": "0x7898021b9a2efB81b84919166726e446B2c21A38",
+    "robinhood": "0xB008e0e101E3d48f6Dc2DAfd59e921547DCC89d2"
+   },
+   "img": "",
+   "fromBlock": {
+    "base": 70460604,
+    "ethereum": 26631109,
+    "apechain": 57251565,
+    "bnb": 139367012,
+    "robinhood": 138151908
+   }
+  }
+ ],
  "pausedChains": {},
  "_factoryV4": "factoryV4: MultiSeaFactoryV4 (wire() writes LayerZero Labs + Horizen, 2 required). Recorded Dec 5, 2026 after on-chain verification. New listings, prepays and the worker pipeline use it; `factory` and priorFactories still resolve existing listings. ApeChain stays null until it restarts and V4 is deployed there. dvns/endpoint: the 2-of-2 check (worker + bridge page).",
  "solanaMirrors": {
