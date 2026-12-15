@@ -55,7 +55,7 @@ test('submit validates input', async () => {
 test('submit -> admin queue -> approve -> proof -> approval signature -> deployed + auto-listed', async () => {
   const { call, env, as } = setup();
   const r = await call('POST', '/launchpad/submit', drop()); assert.equal(r.status, 'pending');
-  await assert.rejects(call('POST', '/launchpad/submit', drop()), /slug already used/);
+  assert.equal((await call('POST', '/launchpad/submit', drop({ description: 'redo' }))).status, 'pending'); // creator may redo their own pending drop
   await assert.rejects(call('GET', '/admin/launchpad/pending'), /admin only/);
   as(ADMIN); const q = await call('GET', '/admin/launchpad/pending'); assert.equal(q.pending.length, 1); assert.equal(q.pending[0].allowlistCounts[0], 3); assert.equal(q.pending[0].allowlists, undefined);
   const ap = await call('POST', '/admin/launchpad/approve/lil-foots-drop'); assert.equal(ap.status, 'approved');

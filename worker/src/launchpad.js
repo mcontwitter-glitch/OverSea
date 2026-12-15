@@ -473,7 +473,11 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
       }
       if (M === 'POST' && p[1] === 'submit') {
         const s = await requireSession(req, env); let d = validate(await body(), s.address);
-        if ((await K.get('ldrop:' + d.slug)) || (await K.get('lpending:' + d.slug)) || (await K.get('col:' + d.slug))) bad('slug already used');
+        if ((await K.get('ldrop:' + d.slug)) || (await K.get('col:' + d.slug))) bad('slug already used');
+        // The creator may redo their own pending drop with the same slug: the new submission replaces it and is checked again.
+        const prevPending = await K.get('lpending:' + d.slug, 'json');
+        const redo = !!prevPending && lc(prevPending.submitter) === lc(s.address);
+        if (prevPending && !redo) bad('slug already used');
         if (resnapAuto) d = await resnapAuto(env, d);
         for (const [i, ph] of (d.phases || []).entries()) if (ph.kind === 'allowlist' && !(d.allowlists || {})[i]?.length) bad(`phase ${i + 1}: allowlist is empty`);
         let rec = { ...d, kind: 'drop', submitter: s.address, status: 'pending', submittedAt: new Date(now()).toISOString() };
@@ -487,6 +491,7 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
             const a = { ...rec, allowlists: undefined, status: 'approved', approvedBy: 'auto', approvedAt: new Date(now()).toISOString(), autoApproved: true };
             await K.put('ldrop:' + a.slug, JSON.stringify(a));
             if (!(await K.get('ldrop:' + a.slug))) bad('Submission could not be saved. Please try again.', 503);
+            if (redo) await K.delete('lpending:' + a.slug);
             console.log(JSON.stringify({ ev: 'launchpad-submit', slug: a.slug, key: 'ldrop:' + a.slug, submitter: s.address, auto: true }));
             return { ok: true, status: 'approved', slug: a.slug, autoApproved: true };
           }

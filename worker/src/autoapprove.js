@@ -71,9 +71,12 @@ export function makeAutoApprove({ lc, staticNames = [], fetchImpl = (...a) => fe
     do { const l = await K.list({ prefix, cursor }); for (const k of l.keys) { const v = await K.get(k.name, 'json'); if (v) out.push(v); } cursor = l.list_complete === false ? l.cursor : undefined; } while (cursor);
     return out;
   }
-  async function existingNames(K) {
+  async function existingNames(K, wallet) {
     const cols = await listJson(K, 'col:'), drops = await listJson(K, 'ldrop:'), pend = await listJson(K, 'lpending:'), pends = await listJson(K, 'pending:');
-    return { names: [...staticNames, ...cols, ...drops, ...pend, ...pends].map(x => (typeof x === 'string' ? x : x.name)).filter(Boolean), all: [...cols, ...drops] };
+    // A creator's own pending launchpad drops don't count as a name match (e.g. redoing "Omni Prime" as "Omni Primes").
+    const w = String(wallet || '').toLowerCase();
+    const pendOthers = pend.filter(x => !(w && String(x.submitter || '').toLowerCase() === w));
+    return { names: [...staticNames, ...cols, ...drops, ...pendOthers, ...pends].map(x => (typeof x === 'string' ? x : x.name)).filter(Boolean), all: [...cols, ...drops] };
   }
 
   async function isOff(K, key) { const v = await K.get(key); return String(v || '').trim().toLowerCase() === 'off'; }
@@ -101,7 +104,7 @@ export function makeAutoApprove({ lc, staticNames = [], fetchImpl = (...a) => fe
   async function common(env, kind, rec, wallet) {
     const K = env.COLLECTIONS; const reasons = [];
     if (await isOff(K, kind === 'lp' ? 'lp:autoApprove' : 'sub:autoApprove')) reasons.push('auto-approve is off');
-    const { names } = await existingNames(K);
+    const { names } = await existingNames(K, wallet);
     const others = names.filter(n => norm(n) !== '' );
     const hit = brandHit(rec.name, rec.symbol, others.filter(n => norm(n) !== norm(rec.name)));
     if (hit) reasons.push(`name matches a known brand or existing collection (${hit})`);
