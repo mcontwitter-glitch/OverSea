@@ -1,1 +1,0 @@
-export{R as profileWallets}from"./wallet-DeXdz_iJ.js";

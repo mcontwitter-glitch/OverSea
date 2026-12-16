@@ -1,1 +1,0 @@
-export{n as collectionOwners,i as insightOn}from"./insight-eQ93F3zz.js";

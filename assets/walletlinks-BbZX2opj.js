@@ -1,1 +1,0 @@
-export{R as profileWallets}from"./wallet-BiA-Y9_4.js";

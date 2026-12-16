@@ -1,1 +1,0 @@
-export{n as collectionOwners,i as insightOn}from"./insight-CtaFW5t2.js";
