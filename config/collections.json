@@ -96,7 +96,7 @@
         "https://bsc-dataseed.bnbchain.org"
       ],
       "native": "BNB",
-      "openseaSlug": null,
+      "openseaSlug": "bsc",
       "openseaLinkSlug": "bsc",
       "explorer": "https://bscscan.com",
       "rpcs": [

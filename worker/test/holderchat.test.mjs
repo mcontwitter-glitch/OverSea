@@ -78,7 +78,7 @@ test('profiles: gallery lists session wallet NFTs across OpenSea chains and pagi
   const all = await x.call(x.profiles, 'GET', '/profile/nfts', null, 'U');
   assert.equal(all.s, 200); assert.equal(all.j.address, lc(USER));
   assert.equal(all.j.nfts.length, 1); assert.equal(all.j.nfts[0].chain, 'base'); assert.equal(all.j.nfts[0].id, '7');
-  assert.deepEqual(all.j.unsupported.sort(), ['bnb']);
+  assert.deepEqual(all.j.unsupported.sort(), []); // BNB is indexed by OpenSea (chain slug bsc)
   assert.equal(all.j.cursors.base, 'cursor-base-2');
   const page = await x.call(x.profiles, 'GET', '/profile/nfts?chain=base&next=cursor-base-2', null, 'U');
   assert.equal(page.s, 200); assert.equal(page.j.nfts[0].id, '7');
