@@ -710,7 +710,7 @@ function render() {
   const on = document.querySelector<HTMLElement>('.chips .chip.on'); if (on) { const r = on.parentElement!; r.scrollLeft = on.offsetLeft - r.offsetLeft - 12; }
   if (st.tab === 'token' && swapRefs.length) { const box = document.getElementById('tokenbox'); if (!box) return;
     if (tokenEl) { box.replaceWith(tokenEl); return; } // keep an in-flight approve / swap across the page's async re-renders
-    tokenEl = box; const el = box; import('./swapescrow').then(s => s.mountTokenPanel(el, swapRefs, { name: COL.name, hint: swapOwnedHint })).catch(() => {}); return; }
+    tokenEl = box; const el = box; import('./swapescrow').then(s => s.mountTokenPanel(el, swapRefs, { name: COL.name, slug: COL.slug, hint: swapOwnedHint, thumb: (id: number) => thumbUrl(id, 's') })).catch(() => {}); return; }
   if (st.tab === 'perps' && PERPS_ON) { const box = document.getElementById('perpsbox')!; perpsEl ??= document.createElement('div'); box.replaceWith(perpsEl); paintPerps(); return; }
   if (st.tab === 'bridge') { const box = document.getElementById('bridgebox')!;
     // Mounted once, then the same element is re-attached: the many async render() calls on this page must not wipe an
