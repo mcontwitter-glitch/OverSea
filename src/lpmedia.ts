@@ -143,31 +143,156 @@ export function agentMediaProblem(): string {
   if (exts.size > 1) return `Agent drops: use one file type for all media (found ${[...exts].join(', ')}).`;
   return '';
 }
+/**
+ * Batched IPFS pinning. thirdweb storage sits behind Cloudflare, which rejects a request body over ~200 MB with a 413
+ * that has no CORS header, so the browser only sees "Failed to fetch". Large collections are uploaded in batches well
+ * under that limit, a few at a time, with retries; each file gets its own ipfs://CID/<name> URI.
+ */
+const MB = 1048576;
+export const PIN_BATCH_BYTES = 90 * MB;   // per request, well under the ~200 MB limit
+export const PIN_BATCH_FILES = 200;      // per request
+export const PIN_PARALLEL = 3;           // batches in flight
+export const PIN_SINGLE_MAX = 190 * MB;  // one file (or the one metadata folder) must fit in one request
+const PIN_URL = 'https://storage.thirdweb.com/ipfs/upload';
+/** Progress of the current pinAll run (for the progress bar). */
+export const pinProgress = { active: false, phase: '' as '' | 'media' | 'metadata', done: 0, total: 0, bytesDone: 0, bytesTotal: 0, resumed: 0 };
+type Prog = (s: string) => void;
+const fmtMB = (b: number) => (b / MB).toFixed(b < 10 * MB ? 1 : 0);
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const fkey = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
+
+// Resume cache: finished files (name|size|lastModified -> ipfs URI), kept in localStorage for 14 days.
+const RKEY = 'msPinResume.v1';
+type Resume = Record<string, { u: string; t: number }>;
+function resumeLoad(): Resume {
+  try { const r = JSON.parse(localStorage.getItem(RKEY) || '{}') as Resume; const cut = Date.now() - 14 * 864e5; for (const k of Object.keys(r)) if (!(r[k]?.t > cut) || !/^ipfs:\/\/\w+/.test(r[k].u)) delete r[k]; return r; } catch { return {}; }
+}
+function resumeSave(r: Resume) {
+  try { localStorage.setItem(RKEY, JSON.stringify(r)); } catch { try { const ks = Object.keys(r).sort((a, b) => r[a].t - r[b].t); for (const k of ks.slice(0, Math.ceil(ks.length / 2))) delete r[k]; localStorage.setItem(RKEY, JSON.stringify(r)); } catch {} }
+}
+
+class PinError extends Error { status: number; retry: boolean; tooBig: boolean; retryAfter: number;
+  constructor(msg: string, o: { status?: number; retry?: boolean; tooBig?: boolean; retryAfter?: number } = {}) { super(msg); this.status = o.status || 0; this.retry = !!o.retry; this.tooBig = !!o.tooBig; this.retryAfter = o.retryAfter || 0; } }
+
+/** One multipart upload to thirdweb storage. Resolves to ipfs://CID/<name> per file, in order. */
+async function uploadBatch(files: File[]): Promise<string[]> {
+  const form = new FormData();
+  for (const f of files) form.append('file', f, `files/${f.name}`);
+  form.append('pinataMetadata', JSON.stringify({ keyvalues: {}, name: 'Storage SDK' }));
+  let res: Response;
+  try { res = await fetch(PIN_URL, { method: 'POST', body: form, headers: { 'x-client-id': THIRDWEB_CLIENT_ID } }); }
+  catch {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) throw new PinError('Your device is offline. Reconnect and click Submit again; images already pinned are kept.', { retry: true });
+    throw new PinError('network', { retry: true });
+  }
+  if (!res.ok) {
+    let detail = ''; try { const t = await res.text(); try { const j = JSON.parse(t); detail = String(j.error || j.message || ''); } catch { detail = t.slice(0, 160); } } catch {}
+    const ra = parseInt(res.headers.get('retry-after') || '0') || 0;
+    if (res.status === 413) throw new PinError('too large', { status: 413, tooBig: true });
+    if (res.status === 429) throw new PinError('IPFS storage is rate limiting uploads (HTTP 429). Wait a minute and click Submit again; images already pinned are kept.', { status: 429, retry: true, retryAfter: ra });
+    if (res.status >= 500) throw new PinError(`IPFS storage had a server error (HTTP ${res.status}). Click Submit again in a minute; images already pinned are kept.`, { status: res.status, retry: true });
+    if (res.status === 402 || /limit|quota/i.test(detail)) throw new PinError('The IPFS storage quota for MultiSea is used up (HTTP ' + res.status + '). Tell MultiSea, or use "Advanced: I already have a base URI".');
+    if (res.status === 401 || res.status === 403) throw new PinError(`IPFS storage refused the upload (HTTP ${res.status}${detail ? ': ' + detail : ''}). Reload the page and try again, or use "Advanced: I already have a base URI".`, { status: res.status });
+    throw new PinError(`IPFS storage rejected the upload (HTTP ${res.status}${detail ? ': ' + detail : ''}).`, { status: res.status });
+  }
+  let cid = ''; try { cid = String((await res.json()).IpfsHash || ''); } catch {}
+  if (!/^\w+$/.test(cid)) throw new PinError('IPFS storage returned an unexpected response. Click Submit again; images already pinned are kept.', { retry: true });
+  return files.map(f => `ipfs://${cid}/${encodeURIComponent(f.name)}`);
+}
+
+async function withRetry(files: File[], onStep: Prog): Promise<string[]> {
+  let last: PinError | null = null;
+  for (let a = 0; a < 5; a++) {
+    try { return await uploadBatch(files); }
+    catch (e: any) {
+      if (!(e instanceof PinError) || !e.retry) throw e;
+      last = e;
+      if (a < 4) { const wait = e.retryAfter ? Math.min(e.retryAfter, 30) * 1000 : Math.min(1500 * 2 ** a, 12000); onStep(`IPFS upload hiccup (${e.message === 'network' ? 'connection dropped' : 'HTTP ' + e.status}), retrying in ${Math.round(wait / 1000)}s…`); await sleep(wait); }
+    }
+  }
+  throw last!;
+}
+
+/** Pins files in batches (parallel, retried, split on 413), reusing resumed URIs. Returns uri per file. */
+async function pinBatched(files: File[], onStep: Prog, label: 'media' | 'metadata'): Promise<string[]> {
+  const out: string[] = new Array(files.length);
+  const resume = resumeLoad();
+  const todo: number[] = [];
+  files.forEach((f, i) => { const hit = resume[fkey(f)]; if (hit) { out[i] = hit.u; pinProgress.resumed++; pinProgress.done++; pinProgress.bytesDone += f.size; } else todo.push(i); });
+  for (const f of files) if (f.size > PIN_SINGLE_MAX) throw new Error(`"${f.name}" is ${fmtMB(f.size)} MB. One file must be under ${PIN_SINGLE_MAX / MB} MB to pin to IPFS. Make it smaller and add it again.`);
+  const queue: number[][] = []; let cur: number[] = [], bytes = 0;
+  for (const i of todo) { const s = files[i].size; if (cur.length && (bytes + s > PIN_BATCH_BYTES || cur.length >= PIN_BATCH_FILES)) { queue.push(cur); cur = []; bytes = 0; } cur.push(i); bytes += s; }
+  if (cur.length) queue.push(cur);
+  const unit = label === 'media' ? 'images' : 'metadata files';
+  const show = () => onStep(`Pinning ${unit} to IPFS: ${pinProgress.done.toLocaleString()} / ${pinProgress.total.toLocaleString()} · ${fmtMB(pinProgress.bytesDone)} / ${fmtMB(pinProgress.bytesTotal)} MB${pinProgress.resumed ? ` (${pinProgress.resumed.toLocaleString()} already pinned earlier)` : ''}`);
+  show();
+  let failure: any = null;
+  async function run(b: number[]): Promise<void> {
+    if (failure) return;
+    const fs = b.map(i => files[i]);
+    try {
+      const uris = await withRetry(fs, onStep);
+      b.forEach((i, k) => { out[i] = uris[k]; resume[fkey(files[i])] = { u: uris[k], t: Date.now() }; pinProgress.done++; pinProgress.bytesDone += files[i].size; });
+      resumeSave(resume); show();
+    } catch (e: any) {
+      // 413 (or a dropped connection on a big batch, which is how a CORS-less 413 shows up): split in half.
+      const maybeBig = e instanceof PinError && (e.tooBig || (e.message === 'network' && fs.reduce((a, f) => a + f.size, 0) > 20 * MB));
+      if (maybeBig && b.length > 1) { const h = Math.ceil(b.length / 2); queue.push(b.slice(0, h), b.slice(h)); return; }
+      if (maybeBig && b.length === 1) { failure = new Error(`"${fs[0].name}" (${fmtMB(fs[0].size)} MB) could not be uploaded: IPFS storage rejected it as too large or the connection kept dropping. Try a smaller file, or check your connection and click Submit again.`); return; }
+      if (e instanceof PinError && e.message === 'network') { failure = new Error(`Could not reach IPFS storage (storage.thirdweb.com). Check your connection, VPN or ad blocker, then click Submit again; ${pinProgress.done.toLocaleString()} of ${pinProgress.total.toLocaleString()} ${unit} are already pinned and will be skipped.`); return; }
+      failure = e;
+    }
+  }
+  async function worker() { while (!failure && queue.length) { const b = queue.shift()!; await run(b); } }
+  await Promise.all(Array.from({ length: Math.min(PIN_PARALLEL, Math.max(1, queue.length)) }, worker));
+  if (failure) throw failure;
+  return out;
+}
+
 /** Set by pinAll({ agent: true }): folder of `<tokenID><ext>` for AgentInit.kit (mediaBase + n + mediaExt). */
 export const agentPin = { mediaBase: '', mediaExt: '' };
 /** Pins media, then tokenID.json metadata folder. Returns ipfs://CID/ (token N → baseURI + N.json). */
 export async function pinAll(project: { description?: string; website?: string }, onStep: (s: string) => void, agent = false): Promise<string> {
   if (!pinningReady()) throw new Error('IPFS pinning is not configured on this site (thirdweb client id missing). Use "Advanced: I already have a base URI".');
-  const { client, upload } = await tw();
   const ext = agent ? extOf(media.rows[0]?.file_name || '') : '';
   // agent: one file per token renamed <tokenID><ext> so the onchain renderer can derive it; else de-duplicated originals
-  const files = agent ? media.rows.map(r => { const f = media.files.get(r.file_name)!; return new File([f], `${r.tokenID}${ext}`, { type: f.type }); })
+  const files = agent ? media.rows.map(r => { const f = media.files.get(r.file_name)!; return new File([f], `${r.tokenID}${ext}`, { type: f.type, lastModified: f.lastModified }); })
     : media.rows.map(r => media.files.get(r.file_name)!).filter((f, i, a) => a.indexOf(f) === i);
-  onStep(`Pinning ${files.length} media file${files.length > 1 ? 's' : ''} to IPFS…`);
-  const mu: string[] = [].concat(await upload({ client, files }) as any);
-  const uriOf = new Map(agent ? media.rows.map((r, i) => [r.file_name + '#' + r.tokenID, mu[i]]) : files.map((f, i) => [f.name, mu[i]]));
-  if (agent) { const mb = mu[0].replace(/[^/]+$/, ''); if (!/^ipfs:\/\/\w+\/$/.test(mb)) throw new Error('Unexpected IPFS response: ' + mu[0]); agentPin.mediaBase = mb; agentPin.mediaExt = ext; }
-  onStep(`Pinning ${media.rows.length} metadata files…`);
-  const metas = media.rows.map(r => { const f = media.files.get(r.file_name)!; const u = uriOf.get(agent ? r.file_name + '#' + r.tokenID : f.name)!;
-    const j: Record<string, unknown> = { name: r.name, description: r.description || project.description || '', image: u };
-    if (isVid(f)) j.animation_url = u;
-    if (r.external_url || project.website) j.external_url = r.external_url || project.website;
-    if (r.attrs.length) j.attributes = r.attrs;
-    return new File([JSON.stringify(j)], `${r.tokenID}.json`, { type: 'application/json' }); });
-  const out: string[] = [].concat(await upload({ client, files: metas }) as any);
-  const base = out[0].replace(/[^/]+$/, '');
-  if (!/^ipfs:\/\/\w+\/$/.test(base)) throw new Error('Unexpected IPFS response: ' + out[0]);
-  return base;
+  Object.assign(pinProgress, { active: true, phase: 'media', done: 0, total: files.length, bytesDone: 0, bytesTotal: files.reduce((a, f) => a + f.size, 0), resumed: 0 });
+  const netMsg = (what: string) => `Could not reach IPFS storage (storage.thirdweb.com) while pinning ${what}. Check your connection, VPN or ad blocker, then click Submit again; anything already pinned is kept.`;
+  try {
+    let uriOf: Map<string, string>;
+    if (agent) {
+      // Agent drops need one folder of <tokenID><ext>, so the media stays one upload.
+      const total = pinProgress.bytesTotal;
+      if (total > PIN_SINGLE_MAX) throw new Error(`Agent drop media is ${fmtMB(total)} MB. Agent drops pin all media as one folder, which must be under ${PIN_SINGLE_MAX / MB} MB. Use smaller images.`);
+      onStep(`Pinning ${files.length} media file${files.length > 1 ? 's' : ''} to IPFS…`);
+      let mu: string[];
+      try { mu = await withRetry(files, onStep); } catch (e: any) { if (e instanceof PinError && (e.message === 'network' || e.tooBig)) throw new Error(e.tooBig ? `Agent drop media (${fmtMB(total)} MB) is too large for one IPFS upload.` : netMsg('media')); throw e; }
+      uriOf = new Map(media.rows.map((r, i) => [r.file_name + '#' + r.tokenID, mu[i]]));
+      const mb = mu[0].replace(/[^/]+$/, ''); if (!/^ipfs:\/\/\w+\/$/.test(mb)) throw new Error('Unexpected IPFS response: ' + mu[0]); agentPin.mediaBase = mb; agentPin.mediaExt = ext;
+      Object.assign(pinProgress, { done: files.length, bytesDone: total });
+    } else {
+      const mu = await pinBatched(files, onStep, 'media');
+      uriOf = new Map(files.map((f, i) => [f.name, mu[i]]));
+    }
+    const metas = media.rows.map(r => { const f = media.files.get(r.file_name)!; const u = uriOf.get(agent ? r.file_name + '#' + r.tokenID : f.name)!;
+      const j: Record<string, unknown> = { name: r.name, description: r.description || project.description || '', image: u };
+      if (isVid(f)) j.animation_url = u;
+      if (r.external_url || project.website) j.external_url = r.external_url || project.website;
+      if (r.attrs.length) j.attributes = r.attrs;
+      return new File([JSON.stringify(j)], `${r.tokenID}.json`, { type: 'application/json' }); });
+    Object.assign(pinProgress, { phase: 'metadata', done: 0, total: metas.length, bytesDone: 0, bytesTotal: metas.reduce((a, f) => a + f.size, 0), resumed: 0 });
+    onStep(`Pinning ${metas.length.toLocaleString()} metadata files…`);
+    // One folder upload so baseURI is a single ipfs://CID/.
+    if (pinProgress.bytesTotal > PIN_SINGLE_MAX) throw new Error(`The metadata JSON files add up to ${fmtMB(pinProgress.bytesTotal)} MB, over the ${PIN_SINGLE_MAX / MB} MB limit for one folder. Shorten the descriptions.`);
+    let mout: string[];
+    try { mout = await withRetry(metas, onStep); } catch (e: any) { if (e instanceof PinError && e.message === 'network') throw new Error(netMsg('metadata')); throw e; }
+    const base = mout[0].replace(/[^/]+$/, '');
+    Object.assign(pinProgress, { done: metas.length, bytesDone: pinProgress.bytesTotal });
+    if (!/^ipfs:\/\/\w+\/$/.test(base)) throw new Error('Unexpected IPFS response: ' + base);
+    return base;
+  } finally { pinProgress.active = false; }
 }
 
 /** Pins one creator-uploaded image for AgentGrowth.Value.art. */

@@ -10,7 +10,7 @@ import { encodeAbiParameters } from 'viem';
 import { checkApi, onWallet, wallet, openConnect, apiFeatures, apiReachable, API_DOWN_MSG } from './wallet';
 import { navHtml, bindNav, esc, usdRates, type UsdRates, unitRate } from './shell';
 import { api, getSession, errMsg } from './auth';
-import { uploadHtml, addMedia, clearMedia, loadCsv, downloadTemplate, uploadProblem, usingUpload, pinAll, media, ph as phd, setPlaceholder, placeholderHtml, pinPlaceholder, agentMediaProblem, agentPin, death, setDeath, deathHtml, pinDeath, DEATH_RE, pinJson, pinningReady, onchainMediaProblem, ONCHAIN_MAX } from './lpmedia';
+import { uploadHtml, addMedia, clearMedia, loadCsv, downloadTemplate, uploadProblem, usingUpload, pinAll, media, ph as phd, setPlaceholder, placeholderHtml, pinPlaceholder, agentMediaProblem, agentPin, death, setDeath, deathHtml, pinDeath, DEATH_RE, pinJson, pinningReady, pinProgress, onchainMediaProblem, ONCHAIN_MAX } from './lpmedia';
 import { estimateCosts, costHtml, hubChain, fmtBytes } from './onchainart';
 import { AGENT_UI, AGENT_PREVIEW, DEATH_CHAINS, AGENT_CHAINS, ORA_FEE_WEI } from './agentdrop';
 import { encodeTraits, traitsCard, primeCost, saveTraits, loadTraits, type TraitEnc } from './agenttraits';
@@ -340,6 +340,7 @@ function render() {
   <div class="ldstepn mut small">Step ${st.step + 1} of ${STEPS.length} · <b>${STEPS[st.step]}</b></div>
   ${st.step === 0 && !st.name ? '<button type="button" class="pill ldfill" data-act="demo">Fill with LIL FOOTS demo</button>' : ''}
   <fieldset>${stepHtml()}</fieldset>
+  ${pinProgress.active && pinProgress.total ? `<div class="lmpinbar" style="height:8px;background:#2a2a3a;border-radius:4px;overflow:hidden;margin:6px 0"><div style="height:100%;width:${Math.min(100, Math.round(100 * pinProgress.done / pinProgress.total))}%;background:#6c5ce7"></div></div>` : ''}
   <p class="msg ${msgCls}">${esc(msg)}</p>
   <div class="ldnav">${st.step ? '<button type="button" class="obtn" data-act="back">Back</button>' : '<span></span>'}${st.step < STEPS.length - 1 ? '<button type="button" class="bbtn sm" data-act="next">Continue</button>' : `<button type="button" class="bbtn sm" data-act="submit" ${subBusy ? 'disabled' : ''}>${subBusy ? 'Submitting…' : apiFeatures.includes('launchpad') ? (wallet.address ? (getSession() ? 'Submit' : 'Sign in & submit') : 'Connect wallet to submit') : 'Submit (preview)'}</button>`}</div>`}
   </section>`;
