@@ -152,6 +152,21 @@ const MB = 1048576;
 export const PIN_BATCH_BYTES = 90 * MB;   // per request, well under the ~200 MB limit
 export const PIN_BATCH_FILES = 200;      // per request
 export const PIN_PARALLEL = 3;           // batches in flight
+/** Phone-safe mode: coarse pointer, mobile UA, or <= 4 GB device memory -> 1 batch at a time, ~25 MB each. */
+export function pinLimits(): { bytes: number; parallel: number; mobile: boolean } {
+  let mobile = false;
+  try {
+    const nav: any = typeof navigator !== 'undefined' ? navigator : null;
+    mobile = !!(typeof matchMedia === 'function' && matchMedia('(pointer:coarse)')?.matches) || /Android|iPhone|iPad|iPod|Mobile/i.test(nav?.userAgent || '') || (typeof nav?.deviceMemory === 'number' && nav.deviceMemory <= 4);
+  } catch { mobile = false; }
+  return mobile ? { bytes: 25 * MB, parallel: 1, mobile } : { bytes: PIN_BATCH_BYTES, parallel: PIN_PARALLEL, mobile };
+}
+// Screen wake lock while pinning (optional; silently ignored when unsupported or denied).
+let wl: any = null, wlOn = false;
+async function wakeAcquire() { try { const w = (navigator as any)?.wakeLock; if (wlOn && w?.request && !wl) { const l = await w.request('screen'); if (wlOn) { wl = l; l?.addEventListener?.('release', () => { if (wl === l) wl = null; }); } else { try { await l?.release?.(); } catch {} } } } catch {} }
+function wakeVis() { try { if (wlOn && document?.visibilityState === 'visible') wakeAcquire(); } catch {} }
+function wakeStart() { try { wlOn = true; document?.addEventListener?.('visibilitychange', wakeVis); wakeAcquire(); } catch {} }
+function wakeStop() { try { wlOn = false; document?.removeEventListener?.('visibilitychange', wakeVis); const l = wl; wl = null; l?.release?.()?.catch?.(() => {}); } catch {} }
 export const PIN_SINGLE_MAX = 190 * MB;  // one file (or the one metadata folder) must fit in one request
 const PIN_URL = 'https://storage.thirdweb.com/ipfs/upload';
 /** Progress of the current pinAll run (for the progress bar). */
@@ -215,13 +230,14 @@ async function withRetry(files: File[], onStep: Prog): Promise<string[]> {
 
 /** Pins files in batches (parallel, retried, split on 413), reusing resumed URIs. Returns uri per file. */
 async function pinBatched(files: File[], onStep: Prog, label: 'media' | 'metadata'): Promise<string[]> {
+  const lim = pinLimits();
   const out: string[] = new Array(files.length);
   const resume = resumeLoad();
   const todo: number[] = [];
   files.forEach((f, i) => { const hit = resume[fkey(f)]; if (hit) { out[i] = hit.u; pinProgress.resumed++; pinProgress.done++; pinProgress.bytesDone += f.size; } else todo.push(i); });
   for (const f of files) if (f.size > PIN_SINGLE_MAX) throw new Error(`"${f.name}" is ${fmtMB(f.size)} MB. One file must be under ${PIN_SINGLE_MAX / MB} MB to pin to IPFS. Make it smaller and add it again.`);
   const queue: number[][] = []; let cur: number[] = [], bytes = 0;
-  for (const i of todo) { const s = files[i].size; if (cur.length && (bytes + s > PIN_BATCH_BYTES || cur.length >= PIN_BATCH_FILES)) { queue.push(cur); cur = []; bytes = 0; } cur.push(i); bytes += s; }
+  for (const i of todo) { const s = files[i].size; if (cur.length && (bytes + s > lim.bytes || cur.length >= PIN_BATCH_FILES)) { queue.push(cur); cur = []; bytes = 0; } cur.push(i); bytes += s; }
   if (cur.length) queue.push(cur);
   const unit = label === 'media' ? 'images' : 'metadata files';
   const show = () => onStep(`Pinning ${unit} to IPFS: ${pinProgress.done.toLocaleString()} / ${pinProgress.total.toLocaleString()} · ${fmtMB(pinProgress.bytesDone)} / ${fmtMB(pinProgress.bytesTotal)} MB${pinProgress.resumed ? ` (${pinProgress.resumed.toLocaleString()} already pinned earlier)` : ''}`);
@@ -244,7 +260,7 @@ async function pinBatched(files: File[], onStep: Prog, label: 'media' | 'metadat
     }
   }
   async function worker() { while (!failure && queue.length) { const b = queue.shift()!; await run(b); } }
-  await Promise.all(Array.from({ length: Math.min(PIN_PARALLEL, Math.max(1, queue.length)) }, worker));
+  await Promise.all(Array.from({ length: Math.min(lim.parallel, Math.max(1, queue.length)) }, worker));
   if (failure) throw failure;
   return out;
 }
@@ -258,6 +274,7 @@ export async function pinAll(project: { description?: string; website?: string }
   // agent: one file per token renamed <tokenID><ext> so the onchain renderer can derive it; else de-duplicated originals
   const files = agent ? media.rows.map(r => { const f = media.files.get(r.file_name)!; return new File([f], `${r.tokenID}${ext}`, { type: f.type, lastModified: f.lastModified }); })
     : media.rows.map(r => media.files.get(r.file_name)!).filter((f, i, a) => a.indexOf(f) === i);
+  wakeStart();
   Object.assign(pinProgress, { active: true, phase: 'media', done: 0, total: files.length, bytesDone: 0, bytesTotal: files.reduce((a, f) => a + f.size, 0), resumed: 0 });
   const netMsg = (what: string) => `Could not reach IPFS storage (storage.thirdweb.com) while pinning ${what}. Check your connection, VPN or ad blocker, then click Submit again; anything already pinned is kept.`;
   try {
@@ -292,7 +309,7 @@ export async function pinAll(project: { description?: string; website?: string }
     Object.assign(pinProgress, { done: metas.length, bytesDone: pinProgress.bytesTotal });
     if (!/^ipfs:\/\/\w+\/$/.test(base)) throw new Error('Unexpected IPFS response: ' + base);
     return base;
-  } finally { pinProgress.active = false; }
+  } finally { pinProgress.active = false; wakeStop(); }
 }
 
 /** Pins one creator-uploaded image for AgentGrowth.Value.art. */
