@@ -174,6 +174,13 @@ function dynSync() {
   listMap.forEach((l: any, id) => { dynAdd({ id, name: l.name, image: l.image, imageAlt: l.imageAlt, chain: l.chain }); });
   const me = wallet.address?.toLowerCase();
   if (me) for (const [k, loc] of Object.entries(owners)) { const id = +k; if (!itemIdx.has(id) && (loc.owner.toLowerCase() === me || loc.also?.some(a => a.owner.toLowerCase() === me))) dynAdd({ id, chain: loc.chain }); }
+  // Chains OpenSea doesn't index (BNB): the items proxy returns nothing there, so add every id the live ownerOf snapshot
+  // shows on such a chain (Claymons #5051 on BNB was missing from the BNB chain filter).
+  if (ownersLiveAt) for (const [k, loc] of Object.entries(owners)) {
+    const id = +k; if (id < 0 || itemIdx.has(id)) continue;
+    const l = [loc, ...(loc.also || [])].find(x => chains[x.chain] && (chains[x.chain] as any).openseaSlug === null && x.chain !== 'bitcoin');
+    if (l) dynAdd({ id, chain: l.chain });
+  }
 }
 const dynNext = new Map<string, string | null>(); // chain -> next cursor; absent = first page not fetched, null = no more
 const dynBusy = new Set<string>();
