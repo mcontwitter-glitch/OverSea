@@ -267,6 +267,7 @@ async function execute(old: Plan, items: CartItem[], body: HTMLElement, m: HTMLE
   const prog = (k: string, h: string) => { const e = body.querySelector(`[data-prog="${k}"]`); if (e) e.innerHTML = h; };
   const src = plan.src; const done: string[] = []; const failed: string[] = [];
   const qs = plan.legs.flatMap(l => [l.callQ, l.bridgeQ]).filter(Boolean);
+  for (const l of plan.legs.filter(l => l.direct)) if (l.prep.os.length) await (await import('./erc20pay')).ensureApprovals(l.chain, l.prep.os, say); // ERC-20 priced OpenSea listings (USDG)
   // 1) origin chain: every Relay deposit (+approvals) and direct purchases, batched when the wallet supports it
   const originCalls: Call[] = [];
   for (const q of qs) for (const s of q.steps || []) if (s.kind === 'transaction') for (const it of s.items) { if (Number(it.data.chainId) !== chains[src.chain].chainId) throw new Error('Unexpected chain in Relay step'); originCalls.push({ to: it.data.to, data: it.data.data, value: BigInt(it.data.value || 0), ...(it.data.gas ? { gas: BigInt(it.data.gas) } : {}) }); }
@@ -292,7 +293,9 @@ async function execute(old: Plan, items: CartItem[], body: HTMLElement, m: HTMLE
   }));
   // 3) 2-step chains: buyer confirms on each chain (one batch per chain when supported)
   for (const l of plan.legs.filter(l => !l.direct && l.restCalls.length)) {
-    try { const ok = await sendCalls(l.chain, l.restCalls.map(x => x.call), await canBatch(l.chain), h => prog(l.chain, h), !!l.bridgeQ); l.restCalls.forEach((x, i) => (ok[i] ? done : failed).push(...x.keys)); prog(l.chain, `✓ ${ok.filter(Boolean).length}/${ok.length} purchase(s) confirmed`); }
+    try {
+    if (l.prep.os.length) await (await import('./erc20pay')).ensureApprovals(l.chain, l.prep.os, h => prog(l.chain, h));
+    const ok = await sendCalls(l.chain, l.restCalls.map(x => x.call), await canBatch(l.chain), h => prog(l.chain, h), !!l.bridgeQ); l.restCalls.forEach((x, i) => (ok[i] ? done : failed).push(...x.keys)); prog(l.chain, `✓ ${ok.filter(Boolean).length}/${ok.length} purchase(s) confirmed`); }
     catch (e: any) { failed.push(...l.restCalls.flatMap(x => x.keys)); prog(l.chain, `✗ ${esc(friendly(e, l.chain))}${l.bridgeQ ? ' · bridged funds stay in your wallet' : ''}`); }
   }
   clearCart([...done, ...plan.gone.map(g => g.key)]);

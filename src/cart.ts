@@ -47,7 +47,7 @@ export async function openSweep(all: CartItem[], colName: string) {
   draw();
 }
 
-export type Prep = { chain: string; native: { item: CartItem; order: any }[]; os: { item: CartItem; tx: any; value: bigint; data: Hex }[]; gone: CartItem[]; value: bigint; msFeeWei: bigint };
+export type Prep = { chain: string; native: { item: CartItem; order: any }[]; os: { item: CartItem; tx: any; value: bigint; data: Hex; orders?: any[] }[]; gone: CartItem[]; value: bigint; msFeeWei: bigint };
 export async function prepare(items: CartItem[], status: (s: string) => void): Promise<Prep[]> {
   const groups: Record<string, CartItem[]> = {}; items.forEach(i => (groups[i.chain] ??= []).push(i));
   const out: Prep[] = [];
@@ -64,9 +64,9 @@ export async function prepare(items: CartItem[], status: (s: string) => void): P
         } else {
           const fr = await fetch(`${API}/fulfill`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hash: it.orderHash, chain: chains[k].openseaSlug, protocolAddress: it.protocolAddress, fulfiller: wallet.address }) });
           if (!fr.ok) { p.gone.push(it); return; }
-          const tx = (await fr.json()).transaction; const abi = parseAbiItem('function ' + tx.function) as any;
+          const fj = await fr.json(); const tx = fj.transaction; const abi = parseAbiItem('function ' + tx.function) as any;
           let data = encodeFunctionData({ abi: [abi], functionName: abi.name, args: Object.values(tx.input_data).map(toArr) }); if (tx.calldata_suffix) data = concat([data, tx.calldata_suffix as Hex]);
-          const value = BigInt(tx.value || 0); p.os.push({ item: it, tx, value, data }); p.value += value;
+          const value = BigInt(tx.value || 0); p.os.push({ item: it, tx, value, data, orders: fj.orders }); p.value += value;
         }
       } catch { p.gone.push(it); }
     }));
@@ -125,6 +125,7 @@ export async function checkout(items: CartItem[]) {
           const rc = await pub.waitForTransactionReceipt({ hash: h, timeout: 180_000 });
           if (rc.status === 'success') { reportFill(p.chain, h); done.push(...p.native.map(x => x.item.key)); log.push(`<a href="${c.explorer}/tx/${h}" target="_blank" rel="noopener">${esc(c.name)}: ${orders.length} MultiSea ↗</a>`); } else failed.push(...p.native.map(x => x.item.key));
         }
+        if (p.os.length) await (await import('./erc20pay')).ensureApprovals(p.chain, p.os, status);
         for (const o of p.os) {
           status(`Confirm ${esc(nftTitle(o.item.name, o.item.id))} (OpenSea) in your wallet…`);
           try { const gas = await gasFor(p.chain, { to: o.tx.to, data: o.data, value: o.value }, need > 0n); const h = await wc.sendTransaction({ account: me, to: o.tx.to, value: o.value, data: o.data, ...(gas ? { gas } : {}) }); const rc = await pub.waitForTransactionReceipt({ hash: h, timeout: 180_000 }); if (rc.status === 'success') { reportFill(p.chain, h); done.push(o.item.key); log.push(`<a href="${c.explorer}/tx/${h}" target="_blank" rel="noopener">${esc(nftTitle(o.item.name, o.item.id))} ↗</a>`); } else failed.push(o.item.key); }
