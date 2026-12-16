@@ -10,6 +10,7 @@ import { imageSrc, installNftImgFallback } from './datauri';
 import { agentBadgeHtml, type AgentInfo } from './agentbadge';
 import { listSupport, sellBtnState, sellBtnHtml } from './sellui';
 import { btcAny } from './btcbridgeflag';
+import { swapAny } from './swapescrowflag';
 import './style.css';
 import CFG from '../config/collections.json';
 import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient, openConnect, unauthorized } from './wallet';
@@ -338,6 +339,12 @@ const ordSoon = () => { const c = ordCfg(); return !!(c?.comingSoon && !c.enable
 // the "Coming soon" chip goes away. Nothing is imported or fetched unless a factory is configured for one of this collection's chains.
 let btcGw: { chain: string; nft: string; gw: `0x${string}` } | null = null;
 if (btcAny(COL.deployments)) import('./btcbridgeui').then(u => u.liveGateway(COL.deployments)).then(g => { if (g) { btcGw = g; if (st.tab !== 'bridge') render(); } }).catch(() => {});
+// NFT <-> token swap escrow (config/swapescrow.json + src/swapescrow.ts). The Token tab appears only when a factory is configured for
+// one of this collection's chains AND factory.escrowOf(collection) is set there. Nothing is imported or fetched otherwise.
+let swapRefs: import('./swapescrow').EscrowRef[] = []; let tokenEl: HTMLElement | null = null;
+if (swapAny(COL.deployments)) import('./swapescrow').then(s => s.findEscrows(COL.deployments)).then(r => { if (r?.length) { swapRefs = r; render(); } }).catch(() => {});
+const swapOwnedHint = (chain: string, owner: string): number[] => { const o = owner.toLowerCase();
+  return Object.entries(owners).filter(([id, l]) => +id >= 0 && l && [l, ...(l.also || [])].some(x => x?.chain === chain && String(x.owner || '').toLowerCase() === o)).map(([id]) => +id); };
 let soonOn = false;
 const btcSoonChip = () => ordSoon() ? `<button class="chip soonchip ${soonOn ? 'on' : ''}" data-btcsoon>${logo('bitcoin')}Bitcoin <i class="soon">Coming soon</i></button>` : '';
 const btcSoonView = () => `<div class="btcsoon"><img src="/logos/bitcoin.svg" alt="" width="56" height="56"><h3>Bitcoin Ordinals coming soon</h3><p>${esc(COL.name)} on Bitcoin is on the way. When inscriptions go live you'll browse, buy and list them right here, next to every other chain.</p><button class="obtn sm" data-btcsoon>Back to all chains</button></div>`;
@@ -456,7 +463,7 @@ function header() {
   </div>
   <div class="descrow"><div class="descmore${descOpen ? ' open' : ''}"><p class="desc">${esc(ovr.description || COL.description)}</p>${(ovr.description || COL.description) ? `<button type="button" class="desctog" data-act="descmore" hidden>${descOpen ? 'Read less' : 'Read more'}</button>` : ''}</div><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] || (DYN && dynCanBridge()) ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>
   ${rsOpen ? vaultCardHtml(vview, rsCfg, !!wallet.address) : ''}
-  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button>${DYN && (!dynCanBridge() || dynBridgeOff) ? '' : `<button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button>`}${PERPS_ON ? `<button data-tab="perps" class="${st.tab === 'perps' ? 'on' : ''}">Perps ${LOCK_SVG}</button>` : ''}</div>
+  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button>${DYN && (!dynCanBridge() || dynBridgeOff) ? '' : `<button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button>`}${swapRefs.length ? `<button data-tab="token" class="${st.tab === 'token' ? 'on' : ''}">Token</button>` : ''}${PERPS_ON ? `<button data-tab="perps" class="${st.tab === 'perps' ? 'on' : ''}">Perps ${LOCK_SVG}</button>` : ''}</div>
   <div class="chips"${st.tab === 'perps' ? ' style="display:none"' : ''}><button class="chip allchip ${st.chains.size ? '' : 'on'}" data-chain="">All <em>${(DYN && COL.supply ? COL.supply : items.length).toLocaleString()}</em></button>${deployedChains.map(c => `<button class="chip ${st.chains.has(c) ? 'on' : ''}" data-chain="${c}">${logo(c)}${chains[c].name}${(DYN ? ownersLiveAt && pc[c] : pc[c]) || c === 'bitcoin' ? ` <em>${chipCount(c).toLocaleString()}</em>` : ''}${c === 'bitcoin' && pc[c]?.floorSats ? ` <span class="chfl">floor ${ordKit!.D.fmtBtc(pc[c].floorSats)} · ${ordKit!.D.fmtSats(pc[c].floorSats)}${btcUsdR ? ' · ' + ordKit!.D.fmtUsd(pc[c].floorSats, btcUsdR) : ''}</span>` : ''}${chains[c].note ? ' <i class="need">' + esc(chains[c].note) + '</i>' : ''}</button>`).join('')}${btcSoonChip()}</div>`;
 }
 
@@ -697,10 +704,13 @@ function render() {
   if (PERPS_ON && st.tab === 'perps' && perps.s === 'open' && perpsEl?.isConnected) return; // re-attaching the app frame would reload it
   const y = window.scrollY;
   app.innerHTML = `${navHtml()}
-  ${header()}<div class="content">${st.tab === 'items' ? (soonOn ? btcSoonView() : itemsView()) : st.tab === 'activity' ? activityView() : st.tab === 'holders' ? holdersView() : st.tab === 'bridge' ? '<div id="bridgebox"></div>' : st.tab === 'perps' && PERPS_ON ? '<div id="perpsbox"></div>' : chainsView()}</div>`;
+  ${header()}<div class="content">${st.tab === 'items' ? (soonOn ? btcSoonView() : itemsView()) : st.tab === 'activity' ? activityView() : st.tab === 'holders' ? holdersView() : st.tab === 'bridge' ? '<div id="bridgebox"></div>' : st.tab === 'token' && swapRefs.length ? '<div id="tokenbox"></div>' : st.tab === 'perps' && PERPS_ON ? '<div id="perpsbox"></div>' : chainsView()}</div>`;
   window.scrollTo(0, y);
   applyBridgeFlag(); syncDescToggle(); if (st.tab === 'items') { fwFill(); iwFill(); }
   const on = document.querySelector<HTMLElement>('.chips .chip.on'); if (on) { const r = on.parentElement!; r.scrollLeft = on.offsetLeft - r.offsetLeft - 12; }
+  if (st.tab === 'token' && swapRefs.length) { const box = document.getElementById('tokenbox'); if (!box) return;
+    if (tokenEl) { box.replaceWith(tokenEl); return; } // keep an in-flight approve / swap across the page's async re-renders
+    tokenEl = box; const el = box; import('./swapescrow').then(s => s.mountTokenPanel(el, swapRefs, { name: COL.name, hint: swapOwnedHint })).catch(() => {}); return; }
   if (st.tab === 'perps' && PERPS_ON) { const box = document.getElementById('perpsbox')!; perpsEl ??= document.createElement('div'); box.replaceWith(perpsEl); paintPerps(); return; }
   if (st.tab === 'bridge') { const box = document.getElementById('bridgebox')!;
     // Mounted once, then the same element is re-attached: the many async render() calls on this page must not wipe an

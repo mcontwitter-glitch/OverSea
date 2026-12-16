@@ -1,0 +1,10 @@
+{
+  "_comment": "NFT <-> token swap escrow (NFTSwapEscrowFactory, nft-swap-escrow contracts). UNAUDITED. The collection page Token tab and the founder 'Add swap escrow' / 'Deposit more NFTs' sections stay hidden on a chain until factories.<chain> is set. The Token tab also needs factory.escrowOf(collection) != 0 on that chain. Fixed 1,000,000,000 token supply per escrow; buy fee 10% (random NFT out), sell fee 15%.",
+  "factories": {
+    "base": "",
+    "ethereum": "",
+    "bnb": "",
+    "apechain": "",
+    "robinhood": ""
+  }
+}

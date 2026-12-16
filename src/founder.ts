@@ -9,6 +9,7 @@ import { loadFlush, founderFlushHtml, doFlush } from './flushadmin';
 import { initRevshareFounder, mountRevshareFounder, bindRevshareFounder } from './rsvfounder';
 import { bridgeActivateFor, bridgeActivateHtml, bindBridgeActivateCopy, type BridgeActivate } from './bridgeactivate';
 import { btcAny } from './btcbridgeflag';
+import { swapAny } from './swapescrowflag';
 import { seaportBlocksFor, seaportBlockHtml } from './seaportblock';
 
 export type Dep = { chain: string; address: string };
@@ -47,7 +48,10 @@ export async function isFounder(col: FounderCol): Promise<boolean> {
   const hits = await Promise.all(evm(col.deployments).map(d =>
     readClient(d.chain).readContract({ address: d.address as Hex, abi: DROP, functionName: 'owner' }).then((a: string) => lc(String(a)) === me).catch(() => false)
   ));
-  return hits.some(Boolean);
+  if (hits.some(Boolean)) return true;
+  // Swap escrow: the escrow's founder or the collection admin (owner() or AccessControl admin) gets the Founder button.
+  if (swapAny(col.deployments)) return (await import('./swapescrow')).swapFounderAccess(col.deployments).catch(() => false);
+  return false;
 }
 
 type Row = { k: string; address: Hex; name: string; native: string; bal: bigint | null; feeBps: number; fee: bigint; net: bigint; omni: boolean; hub: boolean; err: string };
@@ -75,7 +79,7 @@ export function openFounder(col: FounderCol) {
   document.body.appendChild(m);
   box = m.querySelector('.fndbody');
   m.addEventListener('click', e => { if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) { m.remove(); S = null; box = null; } });
-  btcEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null, seaNote: '' };
+  btcEl = null; swapEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null, seaNote: '' };
   load().then(draw); bind(m); bindBridgeActivateCopy(m); bindRevshareFounder(m); initRevshareFounder(col);
   if (col.slug) bridgeActivateFor(col.slug).then(n => { if (S && n) { S.activate = n; draw(); } });
   seaportBlocksFor(col.deployments, Object.fromEntries(Object.entries(chains).map(([k, c]) => [k, c.name]))).then(r => { if (S && r.length) { S.seaNote = seaportBlockHtml(r); draw(); } });
@@ -151,6 +155,7 @@ function draw() {
     ${S.seaNote}
     ${founderFlushHtml(S.col.slug)}
     <div class="fndsec" id="btcbsec" hidden></div>
+    <div class="fndsec" id="swapsec" hidden></div>
     <div class="fndsec"><h4>Claim</h4><p class="mut small">Mint funds sit in the drop until you withdraw. Anyone may call it; the payout always goes to the collection payout address, minus the platform fee.</p>
       ${claimRows || '<p class="mut">No drop contracts.</p>'}
       <button class="bbtn" data-fnd="withdraw" ${S.busy || !todo.length ? 'disabled' : ''}>${S.busy ? 'Working…' : leftover}</button></div>
@@ -165,6 +170,16 @@ function draw() {
     ${S.msg ? `<p class="small fndmsg">${S.msg}</p>` : ''}`;
   mountRevshareFounder(box.querySelector('#rsvsec'), box.querySelector('#rsvfund'));
   mountBtcFounder(box.querySelector('#btcbsec'), S.col.deployments);
+  mountSwapFounder(box.querySelector('#swapsec'), S.col);
+}
+
+// Swap escrow section: only when config/swapescrow.json has a factory for one of this collection's chains (no import otherwise).
+let swapEl: HTMLElement | null = null;
+function mountSwapFounder(slot: HTMLElement | null, col: FounderCol) {
+  if (!slot) return;
+  if (swapEl) { slot.replaceWith(swapEl); return; } // keep an in-flight approve / create across redraws
+  if (!swapAny(col.deployments)) return;
+  swapEl = slot; import('./swapescrow').then(u => u.mountFounderSwap(slot, col.deployments, { name: col.name, supply: col.supply })).catch(() => {});
 }
 
 // Bitcoin bridge section: only when config/btcbridge.json has a factory for one of this collection's chains (no import otherwise).
