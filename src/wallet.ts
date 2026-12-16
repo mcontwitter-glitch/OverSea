@@ -334,7 +334,20 @@ export async function startBuy(it: BuyItem, onSold: (id: number) => void, onGone
     const tokShort = pays.find(ep.shortPay);
     const tokTxt = pays.map(p => ep.fmtPay(p, p.amount) + ' ' + esc(p.symbol)).join(' + ');
     if (pre.reverted && !(erc && pays.some(ep.needsApproval))) { assertSendable(it.chain, pre, value); }
-    const enough = pre.enough && !tokShort;
+    let enough = pre.enough && !tokShort;
+    // Short on the ERC-20 (USDG): offer "Pay with <native>" = Uniswap V3 exact-output swap for the missing amount, then approve + buy.
+    const es = await import('./ethswap');
+    let sq: import('./ethswap').SwapQuote | null = null; let swapNeed = 0n; let swapWhy = '';
+    const nat = c.native;
+    if (tokShort && pays.length === 1) {
+      sq = await es.quoteSwap(it.chain, tokShort);
+      if (!sq) swapWhy = 'Paying with ' + esc(nat) + ' is not available right now (no ' + esc(nat) + ' → ' + esc(tokShort.symbol) + ' route found). Pay with ' + esc(tokShort.symbol) + ' instead.';
+      else {
+        const g = await es.swapGasNeed(it.chain, sq, 1 + (ep.needsApproval(tokShort) ? 1 : 0));
+        swapNeed = sq.maxIn + g.gasWei + pre.costWei;
+        if (bal < swapNeed) { swapWhy = 'Not enough ' + esc(nat) + ' to pay with ' + esc(nat) + ': you need about ' + es.fmtEth(swapNeed) + ' ' + esc(nat) + ' (swap up to ' + es.fmtEth(sq.maxIn) + ' + gas) and have ' + fn(bal) + '.'; sq = null; }
+      }
+    }
     // 4) confirm screen
     body.innerHTML = `<div class="kv bkv"><span>Price</span><b>${f(price)} ${esc(cur)}</b>
       <span>Includes fees</span><b>${f(fees)} ${esc(cur)}</b><span>Seller receives</span><b>${f(price - fees)} ${esc(cur)}</b>
@@ -346,9 +359,12 @@ export async function startBuy(it: BuyItem, onSold: (id: number) => void, onGone
       ${pre.enough ? '' : `<p class="err">Not enough ${esc(c.native)} on ${esc(c.name)}: you need about ${fn(value + pre.costWei)} ${esc(c.native)} (price + gas), short ${fn(pre.short)}.</p>${erc ? '' : `<button class="bbtn ghost xpay">Pay with ${esc(c.native)} from another chain</button>`}${(await import('./cardpay')).cardButton()}`}
       <p class="mut small">Fulfilled through OpenSea's Seaport 1.6 contract. You'll confirm in ${esc(wallet.name || 'your wallet')}.</p>
       ${erc && !tokShort && pays.some(ep.needsApproval) ? '<p class="mut small">This listing is priced in ' + esc(pays.map(p => p.symbol).join(' + ')) + '. You approve it for OpenSea once, then confirm the purchase.</p>' : ''}
-      <button class="bbtn go" ${enough ? '' : 'disabled'}>Confirm purchase</button>`;
+      <button class="bbtn go" ${enough ? '' : 'disabled'}>Confirm purchase</button>
+      ${tokShort && pays.length === 1 ? (sq ? '<button class="bbtn ethswap">Pay with ' + esc(nat) + '</button><p class="mut small">Swap up to ' + es.fmtEth(sq.maxIn) + ' ' + esc(nat) + ' for ' + ep.fmtPay(tokShort, sq.amountOut) + ' ' + esc(tokShort.symbol) + ' on Uniswap (fee ' + sq.fee / 10000 + '%, includes a 1% buffer and 1% slippage; unused ' + esc(nat) + ' is refunded). Leftover ' + esc(tokShort.symbol) + ' stays in your wallet.</p>' + es.stepsHtml(['Swap ' + nat + ' → ' + tokShort.symbol, ...(ep.needsApproval(tokShort) ? ['Approve ' + tokShort.symbol] : []), 'Buy']) : '<p class="mut small">' + swapWhy + '</p>') : ''}`;
+    let payEth = false;
     await new Promise<void>((res, rej) => {
       body.querySelector('.go')!.addEventListener('click', () => res());
+      body.querySelector('.ethswap')?.addEventListener('click', () => { payEth = true; res(); });
       body.querySelector('.cardpay')?.addEventListener('click', () => { m.remove(); import('./cardpay').then(x => x.openCardPay({ chain: it.chain, receiver: wallet.address as string, shortWei: pre.short, title: nftTitle(it.name, it.id), img: it.img, restart: () => startBuy(it, onSold, onGone) })); rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
       body.querySelector('.xpay')?.addEventListener('click', () => { m.remove(); import('./xpay').then(x => x.openXPay({ it, price, currency: cur, tx, orders: fj.orders, onSold, restart: () => startBuy(it, onSold, onGone) })); rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
       m.addEventListener('click', e => { if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) rej(Object.assign(new Error('closed'), { kind: 'closed' })); });
@@ -356,6 +372,14 @@ export async function startBuy(it: BuyItem, onSold: (id: number) => void, onGone
     // 5) send
     body.innerHTML = `<div class="spin"></div> Confirm in your wallet…`;
     await ensureChain(it.chain);
+    if (payEth && sq && tokShort) {
+      body.innerHTML = '<div class="spin"></div> ' + es.stepsHtml(['Swap ' + nat + ' → ' + tokShort.symbol, ...(ep.needsApproval(tokShort) ? ['Approve ' + tokShort.symbol] : []), 'Buy'], 0);
+      const fresh = await es.quoteSwap(it.chain, tokShort); if (!fresh) throw new Error('The ' + nat + ' → ' + tokShort.symbol + ' quote is no longer available. Please try again.');
+      if ((await pub.getBalance({ address: wallet.address as Hex })) < fresh.maxIn + pre.costWei) throw new Error('Not enough ' + nat + ' for the swap + gas.');
+      await es.runSwap(fresh, tokShort.amount, s => { body.innerHTML = '<div class="spin"></div> ' + s; });
+      const again = await ep.payStatus(it.chain, pays); pays.forEach((p, i) => { p.balance = again[i].balance; p.allowance = again[i].allowance; });
+      if (ep.shortPay(tokShort)) throw new Error('After the swap you still have less ' + tokShort.symbol + ' than the price. Please try again.');
+    }
     for (const p of pays) if (ep.needsApproval(p)) { body.innerHTML = '<div class="spin"></div> Approve ' + esc(p.symbol) + ' in your wallet (one-time)…'; await ep.approvePay(it.chain, p); }
     body.innerHTML = `<div class="spin"></div> Confirm in your wallet…`;
     const wc = createWalletClient({ chain: vchain(it.chain), transport: custom(wallet.provider) });

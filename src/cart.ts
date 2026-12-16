@@ -125,7 +125,7 @@ export async function checkout(items: CartItem[]) {
           const rc = await pub.waitForTransactionReceipt({ hash: h, timeout: 180_000 });
           if (rc.status === 'success') { reportFill(p.chain, h); done.push(...p.native.map(x => x.item.key)); log.push(`<a href="${c.explorer}/tx/${h}" target="_blank" rel="noopener">${esc(c.name)}: ${orders.length} MultiSea ↗</a>`); } else failed.push(...p.native.map(x => x.item.key));
         }
-        if (p.os.length) await (await import('./erc20pay')).ensureApprovals(p.chain, p.os, status);
+        if (p.os.length) await (await import('./erc20pay')).ensureApprovals(p.chain, p.os, status, { swap: true });
         for (const o of p.os) {
           status(`Confirm ${esc(nftTitle(o.item.name, o.item.id))} (OpenSea) in your wallet…`);
           try { const gas = await gasFor(p.chain, { to: o.tx.to, data: o.data, value: o.value }, need > 0n); const h = await wc.sendTransaction({ account: me, to: o.tx.to, value: o.value, data: o.data, ...(gas ? { gas } : {}) }); const rc = await pub.waitForTransactionReceipt({ hash: h, timeout: 180_000 }); if (rc.status === 'success') { reportFill(p.chain, h); done.push(o.item.key); log.push(`<a href="${c.explorer}/tx/${h}" target="_blank" rel="noopener">${esc(nftTitle(o.item.name, o.item.id))} ↗</a>`); } else failed.push(o.item.key); }

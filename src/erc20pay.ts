@@ -54,11 +54,23 @@ export async function approvePay(chain: string, p: Pay, say?: (s: string) => voi
 }
 
 /** Cart / sweep: approve every ERC-20 the OpenSea purchases on this chain need. Throws a clear message if the buyer lacks the tokens. */
-export async function ensureApprovals(chain: string, items: { tx: any; orders?: any[] }[], say?: (s: string) => void) {
+export async function ensureApprovals(chain: string, items: { tx: any; orders?: any[] }[], say?: (s: string) => void, opts?: { swap?: boolean }) {
   const merged = new Map<string, { token: Hex; spender: Hex; amount: bigint }>();
   for (const o of items) for (const p of erc20Pays(chain, o.tx, o.orders || [])) { const k = (p.token + p.spender).toLowerCase(); const e = merged.get(k); if (e) e.amount += p.amount; else merged.set(k, { ...p }); }
   if (!merged.size) return;
   for (const p of await payStatus(chain, [...merged.values()])) {
+    if (shortPay(p) && opts?.swap) {
+      // Short on the token: swap the chain's native coin into exactly the missing amount (+1% buffer) on Uniswap V3.
+      const es = await import('./ethswap'); const nat = chains[chain]?.native || 'ETH';
+      const q = await es.quoteSwap(chain, p);
+      if (!q) throw Object.assign(new Error('Not enough ' + p.symbol + ' on ' + (chains[chain]?.name || chain) + ': these listings cost ' + fmtPay(p, p.amount) + ' ' + p.symbol + ' and you have ' + fmtPay(p, p.balance) + '. Paying with ' + nat + ' is not available right now (no ' + nat + ' → ' + p.symbol + ' route found).'), { kind: 'stale' });
+      const pub = readClient(chain); const nb = await pub.getBalance({ address: wallet.address as Hex });
+      const g = await es.swapGasNeed(chain, q, items.length + 1);
+      if (nb < q.maxIn + g.gasWei) throw Object.assign(new Error('Not enough ' + nat + ' on ' + (chains[chain]?.name || chain) + ' to swap into ' + p.symbol + ': you need about ' + es.fmtEth(q.maxIn + g.gasWei) + ' ' + nat + ' (swap up to ' + es.fmtEth(q.maxIn) + ' + gas) and have ' + es.fmtEth(nb) + '.'), { kind: 'stale' });
+      say?.(es.stepsHtml(['Swap ' + nat + ' → ' + p.symbol, 'Approve ' + p.symbol, 'Buy'], 0) + ' Swap: up to ' + es.fmtEth(q.maxIn) + ' ' + nat + ' for ' + fmtPay(p, q.amountOut) + ' ' + p.symbol + '.');
+      await es.runSwap(q, p.amount, say);
+      p.balance = await pub.readContract({ address: p.token, abi: ERC20, functionName: 'balanceOf', args: [wallet.address as Hex] }).catch(() => 0n);
+    }
     if (shortPay(p)) throw Object.assign(new Error('Not enough ' + p.symbol + ' on ' + (chains[chain]?.name || chain) + ': these listings cost ' + fmtPay(p, p.amount) + ' ' + p.symbol + ' and you have ' + fmtPay(p, p.balance) + '.'), { kind: 'stale' });
     if (needsApproval(p)) await approvePay(chain, p, say);
   }
