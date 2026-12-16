@@ -10,7 +10,7 @@ import { imageSrc, installNftImgFallback } from './datauri';
 import { agentBadgeHtml, type AgentInfo } from './agentbadge';
 import { listSupport, sellBtnState, sellBtnHtml } from './sellui';
 import { btcAny } from './btcbridgeflag';
-import { swapAny } from './swapescrowflag';
+import { swapAny, xAny } from './swapescrowflag';
 import './style.css';
 import CFG from '../config/collections.json';
 import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient, openConnect, unauthorized } from './wallet';
@@ -350,6 +350,8 @@ if (btcAny(COL.deployments)) import('./btcbridgeui').then(u => u.liveGateway(COL
 // one of this collection's chains AND factory.escrowOf(collection) is set there. Nothing is imported or fetched otherwise.
 let swapRefs: import('./swapescrow').EscrowRef[] = []; let tokenEl: HTMLElement | null = null;
 if (swapAny(COL.deployments)) import('./swapescrow').then(s => s.findEscrows(COL.deployments)).then(r => { if (r?.length) { swapRefs = r; render(); } }).catch(() => {});
+let xRefs: import('./xswap').XRef[] = [];
+if (xAny(COL.deployments)) import('./xswap').then(s => s.findXRefs(COL.deployments)).then(r => { if (r?.length) { xRefs = r; tokenEl = null; render(); } }).catch(() => {});
 const swapOwnedHint = (chain: string, owner: string): number[] => { const o = owner.toLowerCase();
   return Object.entries(owners).filter(([id, l]) => +id >= 0 && l && [l, ...(l.also || [])].some(x => x?.chain === chain && String(x.owner || '').toLowerCase() === o)).map(([id]) => +id); };
 let soonOn = false;
@@ -470,7 +472,7 @@ function header() {
   </div>
   <div class="descrow"><div class="descmore${descOpen ? ' open' : ''}"><p class="desc">${esc(ovr.description || COL.description)}</p>${(ovr.description || COL.description) ? `<button type="button" class="desctog" data-act="descmore" hidden>${descOpen ? 'Read less' : 'Read more'}</button>` : ''}</div><div class="links">${linksHtml(ovr)}${(GATES as any).gates[COL.slug] || (DYN && dynCanBridge()) ? `<a class="obtn sm" href="/holders/${COL.slug}">💬 Holders chat</a>` : ''}${anyOffersLive(COL.deployments) ? '<button class="obtn sm" data-act="makeoffer">Make collection offer</button>' : ''}${rsCfg?.vaults && Object.keys(rsCfg.vaults).length ? `<button class="obtn sm rsvtoggle${rsOpen ? ' on' : ''}" data-act="rsvtoggle" title="Revenue share · claim" aria-label="Revenue share · claim" aria-expanded="${rsOpen}">💰</button>` : ''}${editable ? '<button class="editbtn" data-act="edit">✎ Edit collection</button>' : ''}${founderBtn(founder)}</div></div>
   ${rsOpen ? vaultCardHtml(vview, rsCfg, !!wallet.address) : ''}
-  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button>${DYN && (!dynCanBridge() || dynBridgeOff) ? '' : `<button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button>`}${swapRefs.length ? `<button data-tab="token" class="${st.tab === 'token' ? 'on' : ''}">Token</button>` : ''}${PERPS_ON ? `<button data-tab="perps" class="${st.tab === 'perps' ? 'on' : ''}">Perps ${LOCK_SVG}</button>` : ''}</div>
+  <div class="tabs"><button data-tab="items" class="${st.tab === 'items' ? 'on' : ''}">Items</button><button data-tab="activity" class="${st.tab === 'activity' ? 'on' : ''}">Activity</button><button data-tab="holders" class="${st.tab === 'holders' ? 'on' : ''}">Holders</button><button data-tab="chains" class="${st.tab === 'chains' ? 'on' : ''}">Chains</button>${DYN && (!dynCanBridge() || dynBridgeOff) ? '' : `<button data-tab="bridge" ${btcGw ? '' : 'data-bridge-flag hidden'} class="${st.tab === 'bridge' ? 'on' : ''}">Bridge</button>`}${(swapRefs.length || xRefs.length) ? `<button data-tab="token" class="${st.tab === 'token' ? 'on' : ''}">Token</button>` : ''}${PERPS_ON ? `<button data-tab="perps" class="${st.tab === 'perps' ? 'on' : ''}">Perps ${LOCK_SVG}</button>` : ''}</div>
   <div class="chips"${st.tab === 'perps' ? ' style="display:none"' : ''}><button class="chip allchip ${st.chains.size ? '' : 'on'}" data-chain="">All <em>${(DYN && COL.supply ? COL.supply : items.length).toLocaleString()}</em></button>${deployedChains.map(c => `<button class="chip ${st.chains.has(c) ? 'on' : ''}" data-chain="${c}">${logo(c)}${chains[c].name}${(DYN ? ownersLiveAt && pc[c] : pc[c]) || c === 'bitcoin' ? ` <em>${chipCount(c).toLocaleString()}</em>` : ''}${c === 'bitcoin' && pc[c]?.floorSats ? ` <span class="chfl">floor ${ordKit!.D.fmtBtc(pc[c].floorSats)} · ${ordKit!.D.fmtSats(pc[c].floorSats)}${btcUsdR ? ' · ' + ordKit!.D.fmtUsd(pc[c].floorSats, btcUsdR) : ''}</span>` : ''}${chains[c].note ? ' <i class="need">' + esc(chains[c].note) + '</i>' : ''}</button>`).join('')}${btcSoonChip()}</div>`;
 }
 
@@ -711,13 +713,13 @@ function render() {
   if (PERPS_ON && st.tab === 'perps' && perps.s === 'open' && perpsEl?.isConnected) return; // re-attaching the app frame would reload it
   const y = window.scrollY;
   app.innerHTML = `${navHtml()}
-  ${header()}<div class="content">${st.tab === 'items' ? (soonOn ? btcSoonView() : itemsView()) : st.tab === 'activity' ? activityView() : st.tab === 'holders' ? holdersView() : st.tab === 'bridge' ? '<div id="bridgebox"></div>' : st.tab === 'token' && swapRefs.length ? '<div id="tokenbox"></div>' : st.tab === 'perps' && PERPS_ON ? '<div id="perpsbox"></div>' : chainsView()}</div>`;
+  ${header()}<div class="content">${st.tab === 'items' ? (soonOn ? btcSoonView() : itemsView()) : st.tab === 'activity' ? activityView() : st.tab === 'holders' ? holdersView() : st.tab === 'bridge' ? '<div id="bridgebox"></div>' : st.tab === 'token' && (swapRefs.length || xRefs.length) ? '<div id="tokenbox"></div>' : st.tab === 'perps' && PERPS_ON ? '<div id="perpsbox"></div>' : chainsView()}</div>`;
   window.scrollTo(0, y);
   applyBridgeFlag(); syncDescToggle(); if (st.tab === 'items') { fwFill(); iwFill(); }
   const on = document.querySelector<HTMLElement>('.chips .chip.on'); if (on) { const r = on.parentElement!; r.scrollLeft = on.offsetLeft - r.offsetLeft - 12; }
-  if (st.tab === 'token' && swapRefs.length) { const box = document.getElementById('tokenbox'); if (!box) return;
+  if (st.tab === 'token' && (swapRefs.length || xRefs.length)) { const box = document.getElementById('tokenbox'); if (!box) return;
     if (tokenEl) { box.replaceWith(tokenEl); return; } // keep an in-flight approve / swap across the page's async re-renders
-    tokenEl = box; const el = box; import('./swapescrow').then(s => s.mountTokenPanel(el, swapRefs, { name: COL.name, slug: COL.slug, logo: media(ovr.logo) || COL.logo || '', hint: swapOwnedHint, thumb: (id: number) => thumbUrl(id, 's'), candidates: () => { const n = Math.min(2000, Number(COL.supply) || 0); return [...Array.from({ length: n + 1 }, (_, j) => j), ...items.map((x: any) => Number(x?.id)).filter(Number.isFinite)]; } })).catch(() => {}); return; }
+    tokenEl = box; const el = document.createElement('div'), xel = document.createElement('div'); box.append(el, xel); if (xRefs.length) import('./xswap').then(s => s.mountXTokenPanel(xel, xRefs)).catch(() => {}); if (swapRefs.length) import('./swapescrow').then(s => s.mountTokenPanel(el, swapRefs, { name: COL.name, slug: COL.slug, logo: media(ovr.logo) || COL.logo || '', hint: swapOwnedHint, thumb: (id: number) => thumbUrl(id, 's'), candidates: () => { const n = Math.min(2000, Number(COL.supply) || 0); return [...Array.from({ length: n + 1 }, (_, j) => j), ...items.map((x: any) => Number(x?.id)).filter(Number.isFinite)]; } })).catch(() => {}); return; }
   if (st.tab === 'perps' && PERPS_ON) { const box = document.getElementById('perpsbox')!; perpsEl ??= document.createElement('div'); box.replaceWith(perpsEl); paintPerps(); return; }
   if (st.tab === 'bridge') { const box = document.getElementById('bridgebox')!;
     // Mounted once, then the same element is re-attached: the many async render() calls on this page must not wipe an

@@ -9,7 +9,7 @@ import { loadFlush, founderFlushHtml, doFlush } from './flushadmin';
 import { initRevshareFounder, mountRevshareFounder, bindRevshareFounder } from './rsvfounder';
 import { bridgeActivateFor, bridgeActivateHtml, bindBridgeActivateCopy, type BridgeActivate } from './bridgeactivate';
 import { btcAny } from './btcbridgeflag';
-import { swapAny } from './swapescrowflag';
+import { swapAny, xAny } from './swapescrowflag';
 import { seaportBlocksFor, seaportBlockHtml } from './seaportblock';
 
 export type Dep = { chain: string; address: string };
@@ -50,6 +50,7 @@ export async function isFounder(col: FounderCol): Promise<boolean> {
   ));
   if (hits.some(Boolean)) return true;
   // Swap escrow: the escrow's founder or the collection admin (owner() or AccessControl admin) gets the Founder button.
+  if (xAny(col.deployments) && await (await import('./xswap')).xFounderAccess(col.deployments).catch(() => false)) return true;
   if (swapAny(col.deployments)) return (await import('./swapescrow')).swapFounderAccess(col.deployments).catch(() => false);
   return false;
 }
@@ -79,7 +80,7 @@ export function openFounder(col: FounderCol) {
   document.body.appendChild(m);
   box = m.querySelector('.fndbody');
   m.addEventListener('click', e => { if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) { m.remove(); S = null; box = null; } });
-  btcEl = null; swapEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null, seaNote: '' };
+  btcEl = null; swapEl = null; xswapEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null, seaNote: '' };
   load().then(draw); bind(m); bindBridgeActivateCopy(m); bindRevshareFounder(m); initRevshareFounder(col);
   if (col.slug) bridgeActivateFor(col.slug).then(n => { if (S && n) { S.activate = n; draw(); } });
   seaportBlocksFor(col.deployments, Object.fromEntries(Object.entries(chains).map(([k, c]) => [k, c.name]))).then(r => { if (S && r.length) { S.seaNote = seaportBlockHtml(r); draw(); } });
@@ -156,6 +157,7 @@ function draw() {
     ${founderFlushHtml(S.col.slug)}
     <div class="fndsec" id="btcbsec" hidden></div>
     <div class="fndsec" id="swapsec" hidden></div>
+    <div class="fndsec" id="xswapsec" hidden></div>
     <div class="fndsec"><h4>Claim</h4><p class="mut small">Mint funds sit in the drop until you withdraw. Anyone may call it; the payout always goes to the collection payout address, minus the platform fee.</p>
       ${claimRows || '<p class="mut">No drop contracts.</p>'}
       <button class="bbtn" data-fnd="withdraw" ${S.busy || !todo.length ? 'disabled' : ''}>${S.busy ? 'Working…' : leftover}</button></div>
@@ -171,6 +173,7 @@ function draw() {
   mountRevshareFounder(box.querySelector('#rsvsec'), box.querySelector('#rsvfund'));
   mountBtcFounder(box.querySelector('#btcbsec'), S.col.deployments);
   mountSwapFounder(box.querySelector('#swapsec'), S.col);
+  mountXSwapFounder(box.querySelector('#xswapsec'), S.col);
 }
 
 // Swap escrow section: only when config/swapescrow.json has a factory for one of this collection's chains (no import otherwise).
@@ -180,6 +183,15 @@ function mountSwapFounder(slot: HTMLElement | null, col: FounderCol) {
   if (swapEl) { slot.replaceWith(swapEl); return; } // keep an in-flight approve / create across redraws
   if (!swapAny(col.deployments)) return;
   swapEl = slot; import('./swapescrow').then(u => u.mountFounderSwap(slot, col.deployments, { name: col.name, supply: col.supply })).catch(() => {});
+}
+
+// Cross-chain swap escrow section: only when config/swapescrow.json has xchainFactory (no import otherwise).
+let xswapEl: HTMLElement | null = null;
+function mountXSwapFounder(slot: HTMLElement | null, col: FounderCol) {
+  if (!slot) return;
+  if (xswapEl) { slot.replaceWith(xswapEl); return; }
+  if (!xAny(col.deployments)) return;
+  xswapEl = slot; import('./xswap').then(u => u.mountXFounder(slot, col.deployments, { name: col.name, supply: col.supply })).catch(() => {});
 }
 
 // Bitcoin bridge section: only when config/btcbridge.json has a factory for one of this collection's chains (no import otherwise).
