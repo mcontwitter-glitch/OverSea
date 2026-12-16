@@ -24,6 +24,7 @@ const FACTORY = parseAbi([
   'function escrowOf(address) view returns (address)',
   'function isCollectionAdmin(address,address) view returns (bool)',
   'function is1155Collection(address) view returns (bool)',
+  'function creationFee() view returns (uint256)',
   'function create(address collection,uint256 nftSupply,uint256[] founderTokenIds,address fallbackRoyalty,string name,string symbol,string contractURI) returns (address)',
   'function create(address collection,uint256 nftSupply,uint256[] founderTokenIds,uint256[] founderAmounts,address fallbackRoyalty,string name,string symbol,string contractURI) returns (address)',
 ]);
@@ -74,7 +75,7 @@ const plural = (n: number, w: string) => `${n} ${w === 'copy' ? (n === 1 ? 'copy
 const unit = (std: Std | null | undefined) => std === 1155 ? 'copy' : 'NFT';
 
 /** Simulate, send from the connected wallet, wait for the receipt. Returns the tx hash. */
-async function send(k: string, req: { address: Hex; abi: any; functionName: string; args?: any[] }): Promise<Hex> {
+async function send(k: string, req: { address: Hex; abi: any; functionName: string; args?: any[]; value?: bigint }): Promise<Hex> {
   const account = me(); await ensureChain(k);
   const pc = readClient(k);
   await pc.simulateContract({ ...req, account } as any);
@@ -98,6 +99,14 @@ export function safeUrl(u: unknown): string {
   try { const x = new URL(s); return x.protocol === 'https:' || x.protocol === 'http:' ? x.href : ''; } catch { return ''; }
 }
 type TMeta = { description: string; image: string; website: string; x: string; telegram: string; raw: Record<string, any> };
+/** USD price of a chain's native coin (Coinbase rates used elsewhere on MultiSea). null when unknown. */
+async function nativeUsd(k: string): Promise<number | null> {
+  try {
+    const r: any = await (await import('./shell')).usdRates(); const sym = chains[k]?.native || '';
+    const v = r?.[sym]; return typeof v === 'number' && v > 0 ? v : null;
+  } catch { return null; }
+}
+
 async function loadTokenMeta(k: string, token: Hex): Promise<TMeta | null> {
   let uri = '';
   try { uri = String(await readClient(k).readContract({ address: token, abi: TOKENMETA, functionName: 'contractURI' }) || ''); } catch { return null; }
@@ -576,7 +585,7 @@ export function mountTokenPanel(el: HTMLElement | null, refs: EscrowRef[], opts:
 // ------------------------------------------------------------------ founder modal
 
 type FRow = { k: string; collection: Hex; factory: Hex; escrow: Hex | null; token: Hex | null; std: Std; isFounder: boolean; isAdmin: boolean; tpn: bigint | null; ids: Owned | null; picked: Map<number, number>; manual: string;
-  supply: string; fallback: string; name: string; symbol: string; busy: boolean; msg: string; meta: MetaForm; editOpen: boolean; editLoaded: boolean; metaMsg: string };
+  supply: string; fallback: string; name: string; symbol: string; busy: boolean; msg: string; meta: MetaForm; editOpen: boolean; editLoaded: boolean; metaMsg: string; fee: bigint | null; feeUsd: number | null };
 
 /** True when the wallet can use a founder swap-escrow action on any configured chain (escrow founder or collection admin). */
 export async function swapFounderAccess(deps: Dep[] | null | undefined): Promise<boolean> {
@@ -599,7 +608,7 @@ export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | 
   slot.hidden = false;
   const rows: FRow[] = ds.map(d => ({ k: d.chain, collection: d.address as Hex, factory: swapFactory(d.chain) as Hex, escrow: null, token: null, std: 721 as Std, isFounder: false, isAdmin: false, tpn: null, ids: null,
     picked: new Map(), manual: '', supply: col.supply ? String(col.supply) : '', fallback: wallet.address || '', name: col.name ? col.name + ' Token' : '', symbol: '', busy: false, msg: '',
-    meta: emptyMeta(), editOpen: false, editLoaded: false, metaMsg: '' }));
+    meta: emptyMeta(), editOpen: false, editLoaded: false, metaMsg: '', fee: null, feeUsd: null }));
   // 1155 owned-id discovery: ids 0..supply (max 2000) checked with balanceOfBatch, on top of Insight.
   const cands = () => { const n = Math.min(2000, Number(col.supply) || 0); return Array.from({ length: n + 1 }, (_, j) => j); };
   let loaded = false;
@@ -620,6 +629,8 @@ export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | 
         } else {
           r.isAdmin = !!who && !!(await pc.readContract({ address: r.factory, abi: FACTORY, functionName: 'isCollectionAdmin', args: [r.collection, who] }));
           if (!r.supply) { const ts = await pc.readContract({ address: r.collection, abi: ERC721, functionName: 'totalSupply' }).catch(() => null); if (ts != null) r.supply = String(ts); }
+          r.fee = await pc.readContract({ address: r.factory, abi: FACTORY, functionName: 'creationFee' }).catch(() => null) as bigint | null;
+          if (r.fee != null && r.isAdmin) r.feeUsd = await nativeUsd(r.k);
         }
       } catch (e) { r.msg = `<span class="err">${esc(friendly(e, r.k))}</span>`; }
     }));
@@ -661,6 +672,7 @@ export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | 
       <p class="small">Your ${r.std === 1155 ? 'copies' : 'NFTs'} to put in the escrow <span class="mut">(optional)</span></p>
       ${pickerHtml(r.ids, r.picked, r.manual, 'f' + i, r.std)}
       ${tpn != null ? selLine(r, sel, tpn, rem) : ''}
+      ${r.fee != null ? `<p class="small swcfee">Creation fee: <b>${ft(r.fee, 6)} ${esc(chains[r.k]?.native || '')}</b>${r.feeUsd != null && r.fee > 0n ? ` (~$${(Number(formatUnits(r.fee, 18)) * r.feeUsd).toLocaleString(undefined, { maximumFractionDigits: 2 })})` : ''} <span class="mut">(paid in ${esc(chains[r.k]?.native || 'native coin')} with the create transaction; any extra sent is refunded)</span></p>` : ''}
       <button class="bbtn" data-swf="create" data-swi="${i}" ${r.busy || !ok ? 'disabled' : ''}>${r.busy ? 'Working…' : sel.copies ? 'Approve factory &amp; add swap escrow' : 'Add swap escrow'}</button>${msg}</div>`;
   };
   const draw = () => {
@@ -700,7 +712,10 @@ export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | 
       const args = r.std === 1155
         ? [r.collection, sup, sel.ids, sel.amts, r.fallback as Hex, r.name.trim(), r.symbol.trim(), uri]
         : [r.collection, sup, sel.ids, r.fallback as Hex, r.name.trim(), r.symbol.trim(), uri];
-      const h = await send(r.k, { address: r.factory, abi: FACTORY, functionName: 'create', args });
+      const fee = await readClient(r.k).readContract({ address: r.factory, abi: FACTORY, functionName: 'creationFee' }).catch(() => null) as bigint | null;
+      if (fee == null) throw new Error("Couldn't read the creation fee. Try again.");
+      r.fee = fee;
+      const h = await send(r.k, { address: r.factory, abi: FACTORY, functionName: 'create', args, value: fee });
       r.msg = `Swap escrow created.${txLink(r.k, h)}`; r.picked.clear(); r.manual = '';
       const m = r.msg; await load(); r.msg = m;
     } catch (e) { r.msg = err(e, r.k); }
