@@ -3,7 +3,7 @@
 // Hub = home chain with the token and pool; vaults = deposit points on each chain. Messages go over LayerZero V2.
 import { createWalletClient, custom, formatUnits, parseAbi, keccak256, toHex, type Hex } from 'viem';
 import CFG from '../config/collections.json';
-import { wallet, readClient, ensureChain, vchain, friendly } from './wallet';
+import { wallet, readClient, bulkClient, ensureChain, vchain, friendly } from './wallet';
 import { esc, short } from './gx';
 import { xFactory, X_EIDS } from './swapescrowflag';
 
@@ -25,6 +25,7 @@ const XV = parseAbi([
   'function sell(uint256[] ids, uint256[] amounts, address hubRecipient) payable', 'function founderDeposit(uint256[] ids, uint256[] amounts) payable',
   'function owedCount(address) view returns (uint256)', 'function claimOwed(address to, uint256 max)',
 ]);
+const XHUBF = parseAbi(['function founder() view returns (address)']);
 const XH = parseAbi([
   'function token() view returns (address)', 'function tokensPerNFT() view returns (uint256)', 'function nftSupply() view returns (uint256)', 'function totalUnits() view returns (uint256)',
   'function allSpokes() view returns (uint32[] eids, address[] vaults, address[] collections, bool[] is1155s, uint256[] units)',
@@ -214,98 +215,339 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
 /** Deterministic hub key for a collection (lets every chain find the hub with predictHub). */
 const hubKey = (deps: Dep[]) => keccak256(toHex('multisea-xswap:' + [...deps].map(d => lc(d.address)).sort()[0]));
 
+const ORDER = ['base', 'ethereum', 'bnb', 'apechain', 'robinhood'];
+type StepSt = 'todo' | 'pending' | 'done' | 'failed' | 'skipped';
+type Step = { chain: string; kind: 'hub' | 'vault'; st: StepSt; tx?: string; note?: string };
+type FRow = { chain: string; collection: Hex; vault: Hex | null; vaultHub: string; admin: boolean; fee: bigint | null; is1155: boolean;
+  owned: Map<number, number> | null; picked: Map<number, number>; manual: string };
+type DStep = { chain: string; kind: 'approve' | 'deposit'; ids: bigint[]; amounts: bigint[]; units: number; lz: bigint | null; st: StepSt; tx?: string; note?: string };
+
+const rejected = (e: any) => e?.code === 4001 || e?.cause?.code === 4001 || /user rejected|user denied|rejected in wallet|denied transaction/i.test(String(e?.shortMessage || e?.message || e || ''));
+
+/** The wallet's NFT ids of this collection on one chain (Insight where covered, ERC-721 ownerOf sweep, ERC-1155 balanceOfBatch). */
+async function founderOwned(k: string, collection: Hex, is1155: boolean, supply: number): Promise<Map<number, number>> {
+  const who = wallet.address as Hex | undefined; const out = new Map<number, number>();
+  if (!who) return out;
+  const s = new Set<number>();
+  try {
+    const ins = await import('./insight');
+    if (ins.insightOn(k)) for (let p = 0; p < 8; p++) { const { nfts, more } = await ins.ownedNfts(k, who, p, 100); for (const n of nfts) if (lc(n.contract) === lc(collection) && /^\d+$/.test(n.id)) s.add(+n.id); if (!more) break; }
+  } catch {}
+  const pc = readClient(k);
+  if (!is1155) {
+    const hi = Math.min(Math.max(supply || 0, 0), 20_000);
+    for (let a = 1; a <= hi; a += 250) {
+      const ids = Array.from({ length: Math.min(250, hi - a + 1) }, (_, j) => a + j);
+      try {
+        const res = await bulkClient(k).multicall({ multicallAddress: MC3, contracts: ids.map(id => ({ address: collection, abi: ERC721O, functionName: 'ownerOf', args: [BigInt(id)] })), allowFailure: true } as any);
+        res.forEach((r: any, j: number) => { if (r?.status === 'success' && lc(String(r.result)) === lc(who)) s.add(ids[j]); });
+      } catch {}
+    }
+    [...s].sort((a, b) => a - b).forEach(id => out.set(id, 1));
+    return out;
+  }
+  const hi = Math.min(Math.max(supply || 0, 0), 5000);
+  for (let i = 0; i <= hi; i++) s.add(i);
+  const cand = [...s].sort((a, b) => a - b);
+  for (let i = 0; i < cand.length; i += 200) {
+    const part = cand.slice(i, i + 200);
+    try {
+      const r = await pc.readContract({ address: collection, abi: ERC1155B, functionName: 'balanceOfBatch', args: [part.map(() => who), part.map(n => BigInt(n))] }) as bigint[];
+      (r || []).forEach((b, j) => { if (b > 0n) out.set(part[j], Number(b)); });
+    } catch {}
+  }
+  return out;
+}
+const MC3 = '0xcA11bde05977b3631167028862bE2a173976CA11' as Hex;
+const ERC721O = parseAbi(['function ownerOf(uint256) view returns (address)']);
+const ERC1155B = parseAbi(['function balanceOfBatch(address[] accounts, uint256[] ids) view returns (uint256[])']);
+
+/** Selected ids + amounts for one chain: ticked ids plus typed ids ("12, 40" or "12:3" for 1155). */
+function pickedOf(r: FRow): { ids: bigint[]; amounts: bigint[]; units: number; err: string } {
+  const m = new Map<string, bigint>();
+  for (const [id, a] of r.picked) if (a > 0) m.set(String(id), BigInt(r.is1155 ? a : 1));
+  const t = parseIds(r.manual, r.is1155);
+  if (r.manual.trim() && t.err && !/Max/.test(t.err)) return { ids: [], amounts: [], units: 0, err: t.err };
+  t.ids.forEach((id, i) => m.set(id.toString(), r.is1155 ? t.amounts[i] : 1n));
+  const ids = [...m.keys()].map(x => BigInt(x)), amounts = [...m.values()];
+  return { ids, amounts, units: amounts.reduce((a, b) => a + Number(b), 0), err: '' };
+}
+
 export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | undefined, col: { name?: string; supply?: number } = {}) {
   const f = xFactory() as Hex;
-  const ds = (deps || []).filter(d => d?.address && X_EIDS[d.chain] && chains[d.chain]);
+  const ds = (deps || []).filter(d => d?.address && X_EIDS[d.chain] && chains[d.chain])
+    .sort((a, b) => ORDER.indexOf(a.chain) - ORDER.indexOf(b.chain));
   if (!slot || !f || !ds.length) return;
   slot.hidden = false;
   const key = hubKey(ds);
   const S = {
-    hub: null as Hex | null, hubChain: '', rows: ds.map(d => ({ chain: d.chain, collection: d.address as Hex, vault: null as Hex | null, admin: false, fee: null as bigint | null, ids: '' })),
-    home: ds[0].chain, supply: col.supply ? String(col.supply) : '', name: col.name ? col.name + ' Token' : '', symbol: '', fallback: wallet.address || '', image: '', website: '', x: '', telegram: '',
-    busy: false, msg: '', loaded: false,
+    hub: null as Hex | null, hubChain: '', hubFounder: '',
+    rows: ds.map(d => ({ chain: d.chain, collection: d.address as Hex, vault: null, vaultHub: '', admin: false, fee: null, is1155: false,
+      owned: null, picked: new Map<number, number>(), manual: '' } as FRow)),
+    home: (ds.find(d => d.chain === 'base') || ds[0]).chain,
+    supply: col.supply ? String(col.supply) : '', name: col.name ? col.name + ' Token' : '', symbol: '',
+    steps: [] as Step[], dsteps: [] as DStep[], busy: false, msg: '', loaded: false, ownedLoaded: false, ownedFor: '',
   };
+  const nm = (k: string) => esc(chains[k]?.name || k);
+
   const load = async () => {
     const who = wallet.address as Hex | undefined;
-    S.hub = null; S.hubChain = '';
+    S.hub = null; S.hubChain = ''; S.hubFounder = '';
     if (who) {
+      // hub of this wallet (new setup) ...
       const found = await Promise.all(Object.keys(X_EIDS).filter(k => chains[k]).map(async k => {
         try { const pc = readClient(k); const h = await pc.readContract({ address: f, abi: XF, functionName: 'predictHub', args: [X_EIDS[k], who, key] }) as Hex; const code = await pc.getCode({ address: h }); return code && code !== '0x' ? { k, h } : null; } catch { return null; }
       }));
-      const hit = found.find(Boolean); if (hit) { S.hub = hit.h; S.hubChain = hit.k; }
+      const hit = found.find(Boolean); if (hit) { S.hub = hit.h; S.hubChain = hit.k; S.hubFounder = who; }
     }
     await Promise.all(S.rows.map(async r => {
       const pc = readClient(r.chain);
       try {
-        const v = await pc.readContract({ address: f, abi: XF, functionName: 'vaultOfCollection', args: [r.collection] }) as string;
+        const [v, adm, fee, i1155] = await Promise.all([
+          pc.readContract({ address: f, abi: XF, functionName: 'vaultOfCollection', args: [r.collection] }) as Promise<string>,
+          who ? pc.readContract({ address: f, abi: XF, functionName: 'isCollectionAdmin', args: [r.collection, who] }) as Promise<boolean> : Promise.resolve(false),
+          pc.readContract({ address: f, abi: XF, functionName: 'creationFee' }).catch(() => null) as Promise<bigint | null>,
+          pc.readContract({ address: f, abi: XF, functionName: 'is1155Collection', args: [r.collection] }).catch(() => false) as Promise<boolean>,
+        ]);
         r.vault = v && lc(v) !== ZERO ? v as Hex : null;
-        r.admin = !!who && !!(await pc.readContract({ address: f, abi: XF, functionName: 'isCollectionAdmin', args: [r.collection, who] }));
-        r.fee = await pc.readContract({ address: f, abi: XF, functionName: 'creationFee' }) as bigint;
+        r.admin = !!adm; r.fee = fee; r.is1155 = !!i1155;
+        r.vaultHub = r.vault ? lc(String(await pc.readContract({ address: r.vault, abi: XV, functionName: 'hub' }))) : '';
       } catch {}
     }));
-    S.loaded = true; draw();
-  };
-  const inp = (k: string, label: string, ph = '') => '<label class="small"><span>' + esc(label) + '</span><input data-xf="' + k + '" placeholder="' + esc(ph) + '" value="' + esc((S as any)[k]) + '"></label>';
-  const draw = () => {
-    if (!S.loaded) { slot.innerHTML = '<h4>404 swap</h4><p class="small">Loading…</p>'; return; }
-    const anyAdmin = S.rows.some(r => r.admin);
-    let h = '<h4>404 swap</h4><p class="small">One home chain holds the token and pool; NFTs on any of your chains can be swapped in. Holders pay the LayerZero fee per swap. Creation fee per chain: ' + S.rows.map(r => cname(r.chain) + ' ' + nat(r.chain, r.fee)).join(' · ') + '.</p>';
-    if (!anyAdmin) { slot.innerHTML = h + '<p class="small">Connect the wallet that owns this collection (owner() or admin role).</p>'; return; }
+    // ... or a hub another admin wallet created (found through an existing vault of this collection).
     if (!S.hub) {
-      h += '<label class="small"><span>Home chain (token + pool)</span><select data-xf="home">' + Object.keys(X_EIDS).filter(k => chains[k]).map(k => '<option value="' + k + '"' + (k === S.home ? ' selected' : '') + '>' + cname(k) + '</option>').join('') + '</select></label>'
-        + inp('supply', 'Total NFTs across all chains', '4404') + inp('name', 'Token name') + inp('symbol', 'Ticker', 'FOOTS') + inp('fallback', 'Fee wallet (when no royalty receiver)', '0x…')
-        + inp('image', 'Token image URL (ipfs:// or https://)') + inp('website', 'Website') + inp('x', 'X') + inp('telegram', 'Telegram')
-        + '<p class="small">Fees: 15% on selling an NFT for tokens, 10% on buying an NFT, to the collection\'s royalty receiver (else the fee wallet). 1,000,000,000 tokens; tokens per NFT = 1B ÷ total NFTs.</p>'
-        + '<button class="bbtn go" data-xfa="hub"' + (S.busy ? ' disabled' : '') + '>Create home on ' + cname(S.home) + '</button>';
-    } else {
-      h += '<p class="small">Home: <b>' + cname(S.hubChain) + '</b> · hub <span class="mono">' + esc(short(S.hub)) + '</span></p>';
-      for (const r of S.rows) {
-        h += '<div class="small" style="margin:6px 0"><b>' + cname(r.chain) + '</b> ' + esc(short(r.collection)) + ': ';
-        if (r.vault) h += 'deposits on ✓ <span class="mono">' + esc(short(r.vault)) + '</span><br><input data-xfid="' + esc(r.chain) + '" placeholder="Founder deposit: token IDs (no fee)" value="' + esc(r.ids) + '"> <button class="bbtn sm" data-xfa="dep" data-xfc="' + esc(r.chain) + '"' + (S.busy ? ' disabled' : '') + '>Deposit</button>';
-        else if (r.admin) h += '<button class="bbtn sm" data-xfa="vault" data-xfc="' + esc(r.chain) + '"' + (S.busy ? ' disabled' : '') + '>Add this chain</button>';
-        else h += 'not your collection on this chain';
-        h += '</div>';
+      const v = S.rows.find(r => r.vault);
+      if (v?.vault) {
+        try {
+          const pc = readClient(v.chain);
+          const [h, eid] = await Promise.all([pc.readContract({ address: v.vault, abi: XV, functionName: 'hub' }) as Promise<Hex>, pc.readContract({ address: v.vault, abi: XV, functionName: 'hubEid' })]);
+          const hc = Object.keys(X_EIDS).find(k => X_EIDS[k] === Number(eid)) || '';
+          if (hc && chains[hc]) { S.hub = h; S.hubChain = hc; S.hubFounder = lc(String(await readClient(hc).readContract({ address: h, abi: XHUBF, functionName: 'founder' }))); }
+        } catch {}
       }
+    }
+    S.loaded = true; draw();
+    if (S.hub && S.rows.some(r => r.vault)) loadOwned();
+  };
+  const loadOwned = async () => {
+    const who = lc(wallet.address); if (!who || S.ownedFor === who && S.ownedLoaded) return;
+    S.ownedFor = who; S.ownedLoaded = false;
+    const sup = Number(col.supply) || 0;
+    await Promise.all(S.rows.filter(r => r.vault).map(async r => { r.owned = await founderOwned(r.chain, r.collection, r.is1155, sup); }));
+    S.ownedLoaded = true; draw(); await quoteDeposits();
+  };
+
+  // ---------------------------------------------------------------- setup steps
+  const planSteps = (): Step[] => {
+    const out: Step[] = [];
+    if (!S.hub) {
+      out.push({ chain: S.home, kind: 'hub', st: 'todo' });
+      for (const r of S.rows) if (r.chain !== S.home) out.push({ chain: r.chain, kind: 'vault', st: 'todo' });
+    } else {
+      for (const r of S.rows) if (!r.vault) out.push({ chain: r.chain, kind: 'vault', st: 'todo' });
+    }
+    for (const s of out) {
+      const r = S.rows.find(x => x.chain === s.chain);
+      if (s.kind === 'vault' && r?.vault) { s.st = 'skipped'; s.note = 'already set up for another 404 swap'; }
+      else if (r && !r.admin) { s.st = 'skipped'; s.note = 'your wallet is not admin of the collection here'; }
+    }
+    return out;
+  };
+  const feeOf = (k: string) => S.rows.find(r => r.chain === k)?.fee ?? null;
+
+  const runSetup = async () => {
+    if (S.busy) return;
+    if (!wallet.address) { S.msg = '<span class="err">Connect your wallet first.</span>'; draw(); return; }
+    if (!S.hub) {
+      if (!(BigInt(S.supply.trim() || '0') > 0n)) { S.msg = '<span class="err">Enter the total NFT count.</span>'; draw(); return; }
+      if (!S.name.trim() || !S.symbol.trim()) { S.msg = '<span class="err">Enter the token name and symbol.</span>'; draw(); return; }
+      const hr = S.rows.find(r => r.chain === S.home);
+      if (hr && !hr.admin) { S.msg = '<span class="err">Your wallet is not admin of the collection on ' + nm(S.home) + '. Pick another home chain or connect the admin wallet.</span>'; draw(); return; }
+    } else if (lc(S.hubFounder) !== lc(wallet.address)) {
+      S.msg = '<span class="err">Only the wallet that created this 404 swap (' + esc(short(S.hubFounder)) + ') can add chains.</span>'; draw(); return;
+    }
+    S.busy = true; S.msg = ''; S.steps = planSteps(); draw();
+    for (const st of S.steps) {
+      if (st.st === 'skipped') continue;
+      st.st = 'pending'; draw();
+      try {
+        const fee = await readClient(st.chain).readContract({ address: f, abi: XF, functionName: 'creationFee' }) as bigint;
+        if (st.kind === 'hub') {
+          const local = S.rows.find(x => x.chain === S.home);
+          const h = await send(st.chain, { address: f, abi: XF, functionName: 'createHub', args: [{ key, nftSupply: BigInt(S.supply.trim()), fallbackRoyalty: me(), name: S.name.trim(), symbol: S.symbol.trim(), contractURI: '', localCollection: (local && local.admin ? local.collection : ZERO) as Hex }], value: fee });
+          st.tx = h;
+        } else {
+          if (!S.hubChain) await load();
+          const r = S.rows.find(x => x.chain === st.chain)!;
+          const h = await send(st.chain, { address: f, abi: XF, functionName: 'createVault', args: [X_EIDS[S.hubChain], key, r.collection], value: fee });
+          st.tx = h;
+        }
+        st.st = 'done';
+      } catch (e) {
+        st.st = 'failed'; st.note = rejected(e) ? 'Rejected in wallet. Press Resume to continue.' : friendly(e, st.chain);
+        break;
+      }
+      draw();
+    }
+    S.busy = false; await load();
+  };
+
+  // ---------------------------------------------------------------- deposits
+  const planDeposits = async (): Promise<DStep[]> => {
+    const who = me(); const out: DStep[] = [];
+    for (const r of S.rows) {
+      if (!r.vault) continue;
+      const p = pickedOf(r); if (p.err || !p.units) continue;
+      const ok = await readClient(r.chain).readContract({ address: r.collection, abi: NFT, functionName: 'isApprovedForAll', args: [who, r.vault] }).catch(() => false);
+      if (!ok) out.push({ chain: r.chain, kind: 'approve', ids: [], amounts: [], units: 0, lz: null, st: 'todo' });
+      // batches of at most MAX_UNITS copies
+      let ids: bigint[] = [], amts: bigint[] = [], u = 0;
+      const flush = () => { if (u) out.push({ chain: r.chain, kind: 'deposit', ids, amounts: r.is1155 ? amts : [], units: u, lz: null, st: 'todo' }); ids = []; amts = []; u = 0; };
+      p.ids.forEach((id, i) => {
+        let left = r.is1155 ? Number(p.amounts[i]) : 1;
+        while (left > 0) {
+          const take = Math.min(left, MAX_UNITS - u);
+          ids.push(id); amts.push(BigInt(take)); u += take; left -= take;
+          if (u >= MAX_UNITS) flush();
+        }
+      });
+      flush();
+    }
+    for (const d of out) if (d.kind === 'deposit') d.lz = await readClient(d.chain).readContract({ address: S.rows.find(r => r.chain === d.chain)!.vault!, abi: XV, functionName: 'quoteFounderDeposit', args: [BigInt(d.units)] }).catch(() => null) as bigint | null;
+    return out;
+  };
+  const quoteDeposits = async () => { if (S.busy || !wallet.address) return; try { S.dsteps = S.dsteps.some(d => d.st !== 'todo') ? S.dsteps : await planDeposits(); } catch {} draw(); };
+
+  const runDeposits = async () => {
+    if (S.busy) return;
+    S.busy = true; S.msg = ''; draw();
+    try {
+      S.dsteps = await planDeposits();
+      if (!S.dsteps.length) throw new Error('Pick at least one NFT.');
+      for (const d of S.dsteps) {
+        const r = S.rows.find(x => x.chain === d.chain)!;
+        d.st = 'pending'; draw();
+        try {
+          if (d.kind === 'approve') d.tx = await send(d.chain, { address: r.collection, abi: NFT, functionName: 'setApprovalForAll', args: [r.vault!, true] });
+          else {
+            const fee = await readClient(d.chain).readContract({ address: r.vault!, abi: XV, functionName: 'quoteFounderDeposit', args: [BigInt(d.units)] }) as bigint;
+            d.lz = fee;
+            d.tx = await send(d.chain, { address: r.vault!, abi: XV, functionName: 'founderDeposit', args: [d.ids, d.amounts], value: fee > 0n ? fee * 105n / 100n : 0n });
+          }
+          d.st = 'done';
+        } catch (e) { d.st = 'failed'; d.note = rejected(e) ? 'Rejected in wallet. Press Deposit again to continue.' : friendly(e, d.chain); break; }
+        draw();
+      }
+      if (S.dsteps.every(d => d.st === 'done')) {
+        for (const r of S.rows) { r.picked.clear(); r.manual = ''; }
+        S.msg = 'Deposited. Tokens arrive on ' + nm(S.hubChain) + '.';
+        S.dsteps = [];
+      }
+    } catch (e) { S.msg = '<span class="err">' + esc(friendly(e, S.hubChain)) + '</span>'; }
+    S.busy = false;
+    const keep = S.dsteps, msg = S.msg;
+    S.ownedFor = ''; await load(); S.dsteps = keep; S.msg = msg; draw();
+  };
+
+  // ---------------------------------------------------------------- render
+  const stLabel = (s: StepSt) => s === 'done' ? '<span class="ok">✓ done</span>' : s === 'pending' ? '⏳ confirm in wallet…' : s === 'failed' ? '<span class="err">✗ failed</span>' : s === 'skipped' ? '<span class="mut">skipped</span>' : '<span class="mut">waiting</span>';
+  const stepsHtml = (list: (Step | DStep)[]) => list.length ? '<ul class="small" style="padding-left:18px;margin:6px 0">' + list.map(s => {
+    const what = 'kind' in s && s.kind === 'hub' ? 'Create 404 swap on ' : 'kind' in s && s.kind === 'vault' ? 'Add ' : 'kind' in s && s.kind === 'approve' ? 'Approve NFTs on ' : 'Deposit ' + (('units' in s) ? s.units + ' on ' : '');
+    const lz = 'lz' in s && s.kind === 'deposit' && s.lz != null && s.lz > 0n ? ' <span class="mut">(LayerZero fee ' + nat(s.chain, s.lz) + ')</span>' : '';
+    return '<li>' + what + (what.endsWith('on ') || s.kind !== 'deposit' ? nm(s.chain) : nm(s.chain)) + (s.kind === 'hub' ? ' (home)' : '') + ': ' + stLabel(s.st) + (s.tx ? txLink(s.chain, s.tx) : '') + lz + (s.note ? ' <span class="mut">' + esc(s.note) + '</span>' : '') + '</li>';
+  }).join('') + '</ul>' : '';
+
+  const draw = () => {
+    if (!slot) return;
+    if (!S.loaded) { slot.innerHTML = '<h4>404 swap</h4><p class="small">Loading…</p>'; return; }
+    const who = wallet.address;
+    let h = '';
+    if (!S.hub) {
+      h += setupFormHtml(who);
+    } else {
+      const missing = S.rows.filter(r => !r.vault);
+      h += '<h4>404 swap</h4><p class="small">✓ Set up. Home chain (token + pool): <b>' + nm(S.hubChain) + '</b>.</p>';
+      if (S.steps.length) h += stepsHtml(S.steps);
+      if (missing.length) {
+        const addable = missing.filter(r => r.admin);
+        h += '<p class="small">Not added yet: ' + missing.map(r => nm(r.chain) + (r.admin ? '' : ' <span class="mut">(your wallet is not admin there)</span>')).join(', ') + '.</p>';
+        if (addable.length && lc(S.hubFounder) === lc(who)) h += '<p class="small">Creation fee: ' + addable.map(r => nm(r.chain) + ' ' + nat(r.chain, r.fee)).join(' · ') + '</p>'
+          + '<button class="bbtn go" data-xf4="setup"' + (S.busy ? ' disabled' : '') + '>' + (S.steps.some(s => s.st === 'failed') ? 'Resume' : 'Add remaining chains') + '</button>';
+      }
+      h += fundHtml(who);
     }
     slot.innerHTML = h + (S.msg ? '<p class="small">' + S.msg + '</p>' : '');
   };
-  const run = async (label: string, k: string, fn: () => Promise<string>) => {
-    if (S.busy) return; S.busy = true; S.msg = esc(label) + '…'; draw();
-    try { S.msg = await fn(); } catch (e) { S.msg = '<span class="err">' + esc(friendly(e, k)) + '</span>'; }
-    S.busy = false; await load();
+
+  const setupFormHtml = (who: string | null | undefined) => {
+    const steps = planSteps();
+    const pay = steps.filter(s => s.st !== 'skipped');
+    const notAdmin = S.rows.filter(r => !r.admin);
+    const hr = S.rows.find(r => r.chain === S.home);
+    const blocked = !who || !pay.length || !!(hr && !hr.admin);
+    let h = '<h4>Create 404 swap</h4><p class="small">One token and trading pool on a home chain. Holders can swap NFTs in from any chain.</p>';
+    if (!who) return h + '<p class="small">Connect the wallet that is admin of this collection.</p>';
+    h += '<label class="small"><span>Token name</span><input data-xf="name" value="' + esc(S.name) + '"></label>'
+      + '<label class="small"><span>Symbol</span><input data-xf="symbol" placeholder="FOOTS" value="' + esc(S.symbol) + '"></label>'
+      + '<label class="small"><span>Home chain (token + pool)</span><select data-xf="home">' + Object.keys(X_EIDS).filter(k => chains[k]).map(k => '<option value="' + k + '"' + (k === S.home ? ' selected' : '') + '>' + nm(k) + '</option>').join('') + '</select></label>'
+      + '<label class="small"><span>Total NFTs across all chains</span><input data-xf="supply" inputmode="numeric" value="' + esc(S.supply) + '"></label>';
+    h += '<p class="small"><b>Creation fee:</b> ' + (pay.length ? pay.map(s => nm(s.chain) + ' ' + nat(s.chain, feeOf(s.chain))).join(' · ') + ' <span class="mut">(about $4 per chain, paid on that chain)</span>' : 'nothing to create') + '</p>';
+    h += '<p class="small">Chains: ' + S.rows.map(r => nm(r.chain)).join(', ') + '. Steps: ' + steps.filter(s => s.st !== 'skipped').length + ' transaction' + (steps.filter(s => s.st !== 'skipped').length === 1 ? '' : 's') + '; MetaMask switches chains for you.</p>';
+    if (notAdmin.length) h += '<p class="small err">Your wallet is not admin of the collection on: ' + notAdmin.map(r => nm(r.chain)).join(', ') + '. ' + (hr && !hr.admin ? 'It is the home chain, so creation is blocked: pick another home chain or connect the admin wallet.' : 'Those chains are skipped; an admin wallet can add them later.') + '</p>';
+    if (S.steps.length) h += stepsHtml(S.steps);
+    const resume = S.steps.some(s => s.st === 'failed');
+    h += '<button class="bbtn go" data-xf4="setup"' + (S.busy || blocked ? ' disabled' : '') + '>' + (S.busy ? 'Working…' : resume ? 'Resume' : 'Create 404 swap') + '</button>';
+    return h;
   };
-  slot.addEventListener('input', (e) => { const t = e.target as HTMLInputElement; if (t?.dataset?.xf) (S as any)[t.dataset.xf] = t.value; if (t?.dataset?.xfid) { const r = S.rows.find(x => x.chain === t.dataset.xfid); if (r) r.ids = t.value; } });
-  slot.addEventListener('change', (e) => { const t = e.target as HTMLSelectElement; if (t?.dataset?.xf === 'home') { S.home = t.value; draw(); } });
+
+  const fundHtml = (who: string | null | undefined) => {
+    const vs = S.rows.filter(r => r.vault);
+    let h = '<h5 style="margin:12px 0 4px">Fund with NFTs</h5>';
+    if (!who) return h + '<p class="small">Connect your wallet.</p>';
+    if (!vs.length) return h + '<p class="small">No chain is added yet.</p>';
+    if (S.hubFounder && lc(S.hubFounder) !== lc(who)) return h + '<p class="small">Only the founder wallet (' + esc(short(S.hubFounder)) + ') can fund this 404 swap.</p>';
+    h += '<p class="small">Pick NFTs on any chain. You get their tokens on ' + nm(S.hubChain) + ', no fee. Up to ' + MAX_UNITS + ' per transaction.</p>';
+    let total = 0;
+    for (const r of vs) {
+      const p = pickedOf(r); total += p.err ? 0 : p.units;
+      const all = !!r.owned && r.owned.size > 0 && [...r.owned.keys()].every(id => r.picked.has(id));
+      h += '<div class="small" style="margin:8px 0;padding:6px 0;border-top:1px solid #222"><b>' + nm(r.chain) + '</b> · ';
+      if (!r.owned) h += '<span class="mut">loading your NFTs…</span>';
+      else if (!r.owned.size) h += '<span class="mut">none found in your wallet</span>';
+      else {
+        h += '<label class="chk"><input type="checkbox" data-xfall="' + esc(r.chain) + '"' + (all ? ' checked' : '') + (S.busy ? ' disabled' : '') + '> select all (' + r.owned.size + ')</label>';
+        h += '<div class="swpick" style="max-height:180px;overflow:auto">' + [...r.owned.entries()].slice(0, 1000).map(([id, b]) => '<label class="chk"><input type="checkbox" data-xfpick="' + esc(r.chain) + '" value="' + id + '"' + (r.picked.has(id) ? ' checked' : '') + (S.busy ? ' disabled' : '') + '> #' + id + (r.is1155 ? ' <i class="mut">×' + b + '</i>' : '') + '</label>').join('') + '</div>';
+      }
+      h += '<input data-xfman="' + esc(r.chain) + '" placeholder="' + (r.is1155 ? 'Or type IDs: 12:3, 40' : 'Or type IDs: 12, 40, 41') + '" value="' + esc(r.manual) + '">'
+        + (p.err ? ' <span class="err">' + esc(p.err) + '</span>' : p.units ? ' <span class="mut">' + p.units + ' selected</span>' : '') + '</div>';
+    }
+    const pend = S.dsteps.filter(d => d.st !== 'done');
+    const lz = S.dsteps.filter(d => d.kind === 'deposit' && d.lz && d.lz > 0n);
+    if (lz.length) h += '<p class="small">LayerZero fee: ' + lz.map(d => nm(d.chain) + ' ' + nat(d.chain, d.lz)).join(' · ') + '</p>';
+    if (S.dsteps.length) h += stepsHtml(S.dsteps);
+    h += '<button class="bbtn go" data-xf4="deposit"' + (S.busy || (!total && !pend.length) ? ' disabled' : '') + '>' + (S.busy ? 'Working…' : pend.length && S.dsteps.some(d => d.st === 'failed') ? 'Deposit (resume)' : 'Deposit' + (total ? ' ' + total : '')) + '</button>';
+    return h;
+  };
+
+  // ---------------------------------------------------------------- events
+  let qT: any;
+  const requote = () => { clearTimeout(qT); qT = setTimeout(() => { if (!S.dsteps.some(d => d.st === 'failed')) S.dsteps = []; quoteDeposits(); }, 400); };
+  slot.addEventListener('input', (e) => {
+    const t = e.target as HTMLInputElement; if (!t?.dataset) return;
+    if (t.dataset.xf && t.dataset.xf !== 'home') { (S as any)[t.dataset.xf] = t.value; return; }
+    if (t.dataset.xfman) { const r = S.rows.find(x => x.chain === t.dataset.xfman); if (r) { r.manual = t.value; requote(); } }
+  });
+  slot.addEventListener('change', (e) => {
+    const t = e.target as HTMLInputElement; if (!t?.dataset) return;
+    if (t.dataset.xf === 'home') { S.home = t.value; S.steps = []; draw(); return; }
+    const pc = t.dataset.xfpick, ac = t.dataset.xfall;
+    if (pc) { const r = S.rows.find(x => x.chain === pc); if (r) { const id = Number(t.value); if (t.checked) r.picked.set(id, r.owned?.get(id) || 1); else r.picked.delete(id); draw(); requote(); } }
+    if (ac) { const r = S.rows.find(x => x.chain === ac); if (r?.owned) { if (t.checked) for (const [id, b] of r.owned) r.picked.set(id, b); else r.picked.clear(); draw(); requote(); } }
+  });
   slot.addEventListener('click', (e) => {
-    const t = (e.target as HTMLElement)?.closest?.('[data-xfa]') as HTMLElement | null; if (!t) return;
-    const a = t.dataset.xfa, r = S.rows.find(x => x.chain === t.dataset.xfc);
-    if (a === 'hub') run('Creating home', S.home, async () => {
-      const supply = BigInt(S.supply.trim() || '0'); if (supply < 1n) throw new Error('Enter the total NFT count.');
-      if (!isAddr(S.fallback.trim())) throw new Error('Fee wallet must be an address.');
-      if (!S.name.trim() || !S.symbol.trim()) throw new Error('Enter token name and ticker.');
-      const site = (s: string) => { s = s.trim(); return !s ? '' : /^https?:\/\//i.test(s) ? s : 'https://' + s; };
-      const meta = { name: S.name.trim(), symbol: S.symbol.trim(), image: S.image.trim(), external_link: site(S.website), socials: { x: S.x.trim(), telegram: S.telegram.trim(), website: site(S.website) } };
-      const uri = meta.image || meta.external_link || meta.socials.x || meta.socials.telegram ? 'data:application/json;base64,' + btoa(unescape(encodeURIComponent(JSON.stringify(meta)))) : '';
-      const local = S.rows.find(x => x.chain === S.home && x.admin && !x.vault);
-      const fee = await readClient(S.home).readContract({ address: f, abi: XF, functionName: 'creationFee' }) as bigint;
-      const h = await send(S.home, { address: f, abi: XF, functionName: 'createHub', args: [{ key, nftSupply: supply, fallbackRoyalty: S.fallback.trim() as Hex, name: meta.name, symbol: meta.symbol, contractURI: uri, localCollection: (local?.collection || ZERO) as Hex }], value: fee });
-      return 'Home created.' + txLink(S.home, h);
-    });
-    if (a === 'vault' && r && S.hubChain) run('Adding ' + r.chain, r.chain, async () => {
-      const fee = await readClient(r.chain).readContract({ address: f, abi: XF, functionName: 'creationFee' }) as bigint;
-      const h = await send(r.chain, { address: f, abi: XF, functionName: 'createVault', args: [X_EIDS[S.hubChain], key, r.collection], value: fee });
-      return cname(r.chain) + ' added.' + txLink(r.chain, h);
-    });
-    if (a === 'dep' && r?.vault) { const v = r.vault; run('Depositing', r.chain, async () => {
-      const i1155 = !!(await readClient(r.chain).readContract({ address: v, abi: XV, functionName: 'is1155' }));
-      const p = parseIds(r.ids, i1155); if (p.err || !p.units) throw new Error(p.err || 'Enter token IDs.');
-      const who = me();
-      if (!(await readClient(r.chain).readContract({ address: r.collection, abi: NFT, functionName: 'isApprovedForAll', args: [who, v] }))) await send(r.chain, { address: r.collection, abi: NFT, functionName: 'setApprovalForAll', args: [v, true] });
-      const fee = await readClient(r.chain).readContract({ address: v, abi: XV, functionName: 'quoteFounderDeposit', args: [BigInt(p.units)] }) as bigint;
-      const h = await send(r.chain, { address: v, abi: XV, functionName: 'founderDeposit', args: [p.ids, p.amounts], value: fee * 105n / 100n });
-      r.ids = '';
-      return 'Deposited. Tokens go to you on ' + cname(S.hubChain) + (r.chain === S.hubChain ? '.' : ' in about 1–5 minutes.' + lzLink(h)) + txLink(r.chain, h);
-    }); }
+    const t = (e.target as HTMLElement)?.closest?.('[data-xf4]') as HTMLElement | null; if (!t) return;
+    if (t.dataset.xf4 === 'setup') runSetup();
+    if (t.dataset.xf4 === 'deposit') runDeposits();
   });
   draw(); load();
 }

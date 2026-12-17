@@ -156,8 +156,8 @@ function draw() {
     ${S.seaNote}
     ${founderFlushHtml(S.col.slug)}
     <div class="fndsec" id="btcbsec" hidden></div>
-    <div class="fndsec" id="swapsec" hidden></div>
     <div class="fndsec" id="xswapsec" hidden></div>
+    <div class="fndsec" id="swapsec" hidden></div>
     <div class="fndsec"><h4>Claim</h4><p class="mut small">Mint funds sit in the drop until you withdraw. Anyone may call it; the payout always goes to the collection payout address, minus the platform fee.</p>
       ${claimRows || '<p class="mut">No drop contracts.</p>'}
       <button class="bbtn" data-fnd="withdraw" ${S.busy || !todo.length ? 'disabled' : ''}>${S.busy ? 'Working…' : leftover}</button></div>
@@ -182,7 +182,25 @@ function mountSwapFounder(slot: HTMLElement | null, col: FounderCol) {
   if (!slot) return;
   if (swapEl) { slot.replaceWith(swapEl); return; } // keep an in-flight approve / create across redraws
   if (!swapAny(col.deployments)) return;
-  swapEl = slot; import('./swapescrow').then(u => u.mountFounderSwap(slot, col.deployments, { name: col.name, supply: col.supply })).catch(() => {});
+  swapEl = slot;
+  import('./swapescrow').then(async u => {
+    // With 404 swap available, the single-chain escrow moves into a collapsed "Advanced" area, unless this collection already has one.
+    if (xAny(col.deployments) && !(await hasSingleChainEscrow(col.deployments))) {
+      const det = document.createElement('details'); det.className = 'xsadv';
+      const sum = document.createElement('summary'); sum.className = 'small'; sum.textContent = 'Advanced: single-chain escrow';
+      const inner = document.createElement('div');
+      det.append(sum, inner); slot.append(det);
+      u.mountFounderSwap(inner, col.deployments, { name: col.name, supply: col.supply });
+    } else u.mountFounderSwap(slot, col.deployments, { name: col.name, supply: col.supply });
+  }).catch(() => {});
+}
+async function hasSingleChainEscrow(deps: Dep[]): Promise<boolean> {
+  const { swapFactory } = await import('./swapescrowflag');
+  const ZERO = '0x0000000000000000000000000000000000000000';
+  const hits = await Promise.all((deps || []).filter(d => d?.address && swapFactory(d.chain)).map(d =>
+    readClient(d.chain).readContract({ address: swapFactory(d.chain) as Hex, abi: parseAbi(['function escrowOf(address) view returns (address)']), functionName: 'escrowOf', args: [d.address as Hex] })
+      .then((e: any) => !!e && String(e).toLowerCase() !== ZERO).catch(() => false)));
+  return hits.some(Boolean);
 }
 
 // Cross-chain swap escrow section: only when config/swapescrow.json has xchainFactory (no import otherwise).
