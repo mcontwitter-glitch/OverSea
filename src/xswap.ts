@@ -149,7 +149,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     if (my === qn) draw();
   };
   const draw = () => {
-    if (!S.loaded) { el.innerHTML = '<div class="swbox"><p class="small">Loading cross-chain swap…</p></div>'; return; }
+    if (!S.loaded) { el.innerHTML = '<div class="swbox"><p class="small">Loading 404 swap…</p></div>'; return; }
     const who = wallet.address;
     const r = ref(S.sChain); const p = r ? parseIds(S.sIds, r.is1155) : null;
     const net = S.tpn != null ? S.tpn - S.tpn * 1500n / 10000n : null;
@@ -157,7 +157,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     const owed = [...S.owed.entries()].filter(([, n]) => n > 0);
     const destOpts = '<option value="any"' + (S.bDest === 'any' ? ' selected' : '') + '>Any chain (random)</option>' + S.spokes.map(s => '<option value="' + esc(s.chain) + '"' + (S.bDest === s.chain ? ' selected' : '') + '>' + cname(s.chain) + ' (' + s.units + ' in stock)</option>').join('');
     const bu = Number(S.bUnits), needApprove = S.bCost != null && (S.allow ?? 0n) < S.bCost;
-    el.innerHTML = '<div class="swbox"><h3>Cross-chain swap</h3>'
+    el.innerHTML = '<div class="swbox"><h3>404 swap</h3>'
       + '<p class="small">Token <b>' + esc(S.symbol) + '</b> lives on <b>' + cname(hubChain) + '</b>' + (S.token ? ' (<span class="mono">' + esc(short(S.token)) + '</span>)' : '') + '. NFTs in the pool: ' + inv + ' · total ' + S.total + ' / ' + S.supply + '.'
       + (who && S.bal != null ? ' Your balance: <b>' + ft(S.bal) + ' ' + esc(S.symbol) + '</b> on ' + cname(hubChain) + '.' : '') + '</p>'
       + (owed.length ? '<p class="small">An NFT delivery to you failed and is waiting: ' + owed.map(([k, n]) => n + ' on ' + cname(k) + ' <button class="bbtn sm" data-xclaim="' + esc(k) + '">Claim</button>').join(' ') + '</p>' : '')
@@ -247,9 +247,9 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
   };
   const inp = (k: string, label: string, ph = '') => '<label class="small"><span>' + esc(label) + '</span><input data-xf="' + k + '" placeholder="' + esc(ph) + '" value="' + esc((S as any)[k]) + '"></label>';
   const draw = () => {
-    if (!S.loaded) { slot.innerHTML = '<h4>Cross-chain swap escrow</h4><p class="small">Loading…</p>'; return; }
+    if (!S.loaded) { slot.innerHTML = '<h4>404 swap</h4><p class="small">Loading…</p>'; return; }
     const anyAdmin = S.rows.some(r => r.admin);
-    let h = '<h4>Cross-chain swap escrow</h4><p class="small">One home chain holds the token and pool; NFTs on any of your chains can be swapped in. Holders pay the LayerZero fee per swap. Creation fee per chain: ' + S.rows.map(r => cname(r.chain) + ' ' + nat(r.chain, r.fee)).join(' · ') + '.</p>';
+    let h = '<h4>404 swap</h4><p class="small">One home chain holds the token and pool; NFTs on any of your chains can be swapped in. Holders pay the LayerZero fee per swap. Creation fee per chain: ' + S.rows.map(r => cname(r.chain) + ' ' + nat(r.chain, r.fee)).join(' · ') + '.</p>';
     if (!anyAdmin) { slot.innerHTML = h + '<p class="small">Connect the wallet that owns this collection (owner() or admin role).</p>'; return; }
     if (!S.hub) {
       h += '<label class="small"><span>Home chain (token + pool)</span><select data-xf="home">' + Object.keys(X_EIDS).filter(k => chains[k]).map(k => '<option value="' + k + '"' + (k === S.home ? ' selected' : '') + '>' + cname(k) + '</option>').join('') + '</select></label>'
