@@ -38,7 +38,8 @@ export function fetchUrls(u) {
   return /^https:\/\//i.test(s) ? [s] : [];
 }
 
-export function makeAutoApprove({ lc, staticNames = [], fetchImpl = (...a) => fetch(...a), now = () => Date.now(), solRpc = 'https://solana-rpc.publicnode.com' }) {
+export function makeAutoApprove({ lc, staticNames = [], fetchImpl = (...a) => fetch(...a), now = () => Date.now(), solRpc = 'https://solana-rpc.publicnode.com', solRpcs = null }) {
+  solRpcs = [...new Set((solRpcs || [solRpc, 'https://solana.api.pocket.network', 'https://api.tatum.io/v3/blockchain/node/solana-mainnet', 'https://solana-rpc.publicnode.com']).filter(Boolean))];
   let solCache = { at: 0, approver: null, admin: null };
 
   async function tryFetch(url, ms = 8000) {
@@ -85,20 +86,40 @@ export function makeAutoApprove({ lc, staticNames = [], fetchImpl = (...a) => fe
   async function capCount(K, kind, wallet) { return Number(await K.get(`aacap:${kind}:${lc(wallet)}:${day(now())}`)) || 0; }
   async function bumpCap(K, kind, wallet) { const k = `aacap:${kind}:${lc(wallet)}:${day(now())}`; await K.put(k, String((Number(await K.get(k)) || 0) + 1)); }
 
-  /** Reads the Solana store account: approver (20-byte EVM address at offset 72) and admin (offset 8). Cached 60 s. */
+  /** Reads the Solana store account: approver (20-byte EVM address at offset 72) and admin (offset 8). Cached 60 s.
+   *  Tries the Solana RPC fallback list in turn (publicnode rate-limits Cloudflare IPs with HTTP 429, which used to
+   *  make the read fail and flag drops as "solana approver not switched"). approver stays null if no RPC answered. */
   async function solanaStore(env) {
     if (solCache.approver && now() - solCache.at < 60_000) return solCache;
     const rec = await env.COLLECTIONS.get('lp:solana', 'json').catch(() => null);
     const store = rec?.store; if (!store) return { approver: null, admin: null };
-    try {
-      const r = await fetchImpl(solRpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAccountInfo', params: [store, { encoding: 'base64' }] }), signal: AbortSignal.timeout(8000) });
-      const j = await r.json(); const b64 = j?.result?.value?.data?.[0]; if (!b64) return { approver: null, admin: null };
-      const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-      if (bin.length < 92) return { approver: null, admin: null };
-      const approver = '0x' + [...bin.slice(72, 92)].map(x => x.toString(16).padStart(2, '0')).join('');
-      solCache = { at: now(), approver, admin: null };
-      return solCache;
-    } catch { return { approver: null, admin: null }; }
+    for (const rpc of solRpcs) {
+      try {
+        const r = await fetchImpl(rpc, { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (compatible; MultiSea/1.0; +https://multisea.io)' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAccountInfo', params: [store, { encoding: 'base64' }] }), signal: AbortSignal.timeout(8000) });
+        if (!r.ok) continue;
+        const j = await r.json(); const b64 = j?.result?.value?.data?.[0]; if (!b64) continue;
+        const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        if (bin.length < 92) continue;
+        const approver = '0x' + [...bin.slice(72, 92)].map(x => x.toString(16).padStart(2, '0')).join('');
+        solCache = { at: now(), approver, admin: null };
+        return solCache;
+      } catch { /* next RPC */ }
+    }
+    return { approver: null, admin: null };
+  }
+
+  /** A drop includes Solana only if it carries a Solana side (Solana is stored in rec.solana, not in rec.chains). */
+  const hasSolana = rec => !!rec?.solana || (Array.isArray(rec?.chains) && rec.chains.some(c => (typeof c === 'string' ? c : c?.chain) === 'solana'));
+
+  /** Admin view of a held item: drop the stored Solana flag when the drop has no Solana side, or when the store
+   *  approver reads as the server approver right now. Read-only; never approves anything. Other reasons are kept. */
+  async function liveFlagReason(env, rec) {
+    const fr = String(rec?.flagReason || '');
+    if (!/solana approver not switched/.test(fr)) return fr;
+    let drop = !hasSolana(rec);
+    if (!drop) { const s = await solanaStore(env); drop = s.approver ? lc(s.approver) === lc(SERVER_APPROVER) : !!(await env.COLLECTIONS.get('lp:solana', 'json').catch(() => null))?.programId; }
+    if (!drop) return fr;
+    return fr.split(';').map(x => x.trim()).filter(x => x && x !== 'solana approver not switched').join('; ');
   }
 
   async function common(env, kind, rec, wallet) {
@@ -121,9 +142,11 @@ export function makeAutoApprove({ lc, staticNames = [], fetchImpl = (...a) => fe
     const folder = !!meta && !/\.json(\?.*)?$/i.test(meta);
     if (meta && !(await reachable(meta, folder))) reasons.push('metadata not reachable');
     if (rec.logo && !(await mediaOk(env, rec.logo))) reasons.push('logo image not reachable');
-    if (rec.solana) {
+    if (hasSolana(rec)) {
       const s = await solanaStore(env);
-      if (!s.approver || lc(s.approver) !== lc(SERVER_APPROVER)) reasons.push('solana approver not switched');
+      // Only a successful read of a different approver holds the drop; if no RPC answered, fall back to the KV switch record
+      // (lp:solana is written only after the on-chain check that the store approver is the server approver).
+      if (s.approver ? lc(s.approver) !== lc(SERVER_APPROVER) : !(await env.COLLECTIONS.get('lp:solana', 'json').catch(() => null))?.programId) reasons.push('solana approver not switched');
     }
     return { ok: reasons.length === 0, reasons };
   }
@@ -138,6 +161,6 @@ export function makeAutoApprove({ lc, staticNames = [], fetchImpl = (...a) => fe
     return { ok: reasons.length === 0, reasons };
   }
 
-  return { checkDrop, checkSubmission, isBlocked, bumpCap, blocklist, solanaStore,
+  return { checkDrop, checkSubmission, liveFlagReason, isBlocked, bumpCap, blocklist, solanaStore,
     async status(K) { return { launchpad: (await isOff(K, 'lp:autoApprove')) ? 'off' : 'on', submissions: (await isOff(K, 'sub:autoApprove')) ? 'off' : 'on', blocklist: await blocklist(K), dailyCap: DAILY_CAP }; } };
 }

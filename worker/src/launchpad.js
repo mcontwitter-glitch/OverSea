@@ -616,7 +616,9 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
         return { ok: true, chain, deadline: deadline.toString() };
       }
       if (!admins(env).includes(s.address)) bad('admin only', 403);
-      if (M === 'GET' && p[2] === 'pending') { const l = await K.list({ prefix: 'lpending:' }); return { pending: (await Promise.all(l.keys.map(k => K.get(k.name, 'json')))).filter(Boolean).map(d => ({ ...d, allowlists: undefined, allowlistCounts: Object.fromEntries(Object.entries(d.allowlists || {}).map(([k, v]) => [k, v.length])) })) }; }
+      if (M === 'GET' && p[2] === 'pending') { const l = await K.list({ prefix: 'lpending:' }); const ds = (await Promise.all(l.keys.map(k => K.get(k.name, 'json')))).filter(Boolean);
+        if (autoApprove?.liveFlagReason) for (const d of ds) if (d.flagReason) { const f = await autoApprove.liveFlagReason(env, d).catch(() => d.flagReason); if (f) d.flagReason = f; else delete d.flagReason; }
+        return { pending: ds.map(d => ({ ...d, allowlists: undefined, allowlistCounts: Object.fromEntries(Object.entries(d.allowlists || {}).map(([k, v]) => [k, v.length])) })) }; }
       if (M === 'POST' && (p[2] === 'approve' || p[2] === 'reject') && SLUG.test(p[3] || '')) {
         const rec = await K.get('lpending:' + p[3], 'json'); if (!rec) bad('no such pending drop', 404);
         const b = await req.json().catch(() => ({})); await K.delete('lpending:' + p[3]);
