@@ -896,3 +896,7 @@ body.embedbody #app{min-height:100vh}
 .swfile input[type=file]{font-size:12px;padding:4px 0;border:0;background:none}
 .swedit{margin-top:10px;border-top:1px dashed #263240;padding-top:8px}.swedit summary{cursor:pointer;font-weight:600;color:#cfe3f3}
 @media (max-width:640px){.swmeta3{grid-template-columns:1fr}.swtokimg{width:44px;height:44px}.swcnt{top:4px;right:4px;font-size:10px;padding:3px 6px}}
+
+/* ERC-6551 NFT wallets (tbakit / founder toggle) */
+.fnd label.ldtog{display:flex;flex-direction:row;gap:10px;align-items:flex-start;background:#141414;border:1px solid #262626;border-radius:12px;padding:10px 12px;margin:0 0 6px;cursor:pointer}
+h1 .tbatag{vertical-align:middle;margin-left:8px;font-size:11px}

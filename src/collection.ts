@@ -22,6 +22,7 @@ import { openEdit, linksHtml } from './edit';
 import { sol, onSol, shortSol, signSolMessage } from './solconnect';
 import { openSolConnect } from './solmenu';
 import { openFounder, isFounder, founderBtn } from './founder';
+import { tbaOn, tbaModalRow, tbaTag } from './tbakit';
 import { revshareBadgeHtml, loadRevshareConfig, type RsConfig } from './rsbadge';
 import { vaultCardHtml, loadVaultView, runVaultClaim, type VaultView } from './rsvault';
 import { addrHtml } from './names';
@@ -455,7 +456,7 @@ function header() {
     <div class="hero">
       <img class="avatar" src="${avatarSrc}" alt="">
       <div class="hero-txt">
-        <h1>${esc(COL.name)}${DYN ? '' : ' <span class="verified">✓</span>'}${revshareBadgeHtml(COL.slug, rsCfg)}</h1>
+        <h1>${esc(COL.name)}${DYN ? '' : ' <span class="verified">✓</span>'}${revshareBadgeHtml(COL.slug, rsCfg)}${tbaOn(COL.slug, ovr) ? tbaTag() : ''}</h1>
         <div class="by">${deployedChains.map(c => logo(c)).join('')}<span>${ordSoon() ? `${deployedChains.length} chains · Bitcoin coming soon` : ORD?.demo ? `${deployedChains.length - 1} chains + Bitcoin (demo)` : `${deployedChains.length} chains`} · ${COL.standard}</span></div>
         ${shareBtns(COL.slug, COL.name)}
       </div>
@@ -688,6 +689,7 @@ function modal(id: number) {
     ${mrowHtml(id)}${DYN ? '<div data-agent></div>' : ''}
     ${FW_ON ? `<div class="fwmrow"><a class="obtn sm fwwbtn" href="/w/${id}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg> Wallet</a><span class="fwmval" data-fwm="${id}"><span class="fwbadge">Wallet: …</span></span><span class="mut small">Tokens and NFTs inside this foot, on 5 chains</span></div>` : ''}
     ${IW_ON ? (() => { const k = (loc && (ISLAND_CHAINS as readonly string[]).includes(loc.chain) ? loc.chain : 'base') as FwChain; return `<div class="fwmrow"><a class="obtn sm fwwbtn" href="${islandWalletUrl(id, k)}"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10h18M16 15h2"/></svg> Wallet</a><span class="fwmval"><span class="fwbadge mono">${iwLiveCached() ? short(islandWallet2(id)) : `${logo(k)} ${short(islandTba(k, id))}`}</span></span><span class="mut small">${iwLiveCached() ? 'Token wallet. One address on Base, Ethereum, ApeChain, BNB and Robinhood.' : 'Token wallet (ERC-6551). Each chain has its own address.'}</span></div>`; })() : ''}
+    ${tbaOn(COL.slug, ovr) ? tbaModalRow(COL.slug, id, loc?.chain) : ''}
     <div class="pricebox"><div class="mut">Current price</div><div class="big">${l ? `${logo(l.chain)} ${fmt(l.price)} ${esc(l.currency)}${usd(l)}${srcBadge(l)}` : listsReady ? '-' : '…'}</div>${l ? `<div>${eq(l)}</div>` : ''}${!summary?.listingsAvailable ? '<div class="need">Listings need an OpenSea API key</div>' : ''}${buyBtn(id, 'big')}${l && !sellBtn(id, '') ? `<button class="obtn sm addcart" data-cart="${id}">+ Add to cart</button>` : ''}<div class="osls">${osLinks}</div></div>
     <div class="gh">Traits</div><div class="tgrid" ${DYN ? 'data-traits' : ''}>${DYN ? dynTraitsHtml(nftTraits.get(id)) : ''}${it.attrs.map(([t, v]) => { const x = T[t]?.find(e => e.value === v); return `<div class="trait"><span>${esc(t)}</span><b>${esc(v)}</b><em>${x ? x.pct + '% have this' : ''}</em></div>`; }).join('')}</div>
   </div></div>`;
@@ -828,7 +830,7 @@ app.addEventListener('click', e => {
   if (act?.dataset.act === 'makeoffer') { openMakeOffer({ slug: COL.slug, name: COL.name, deployments: COL.deployments }, () => { loadOfferData().then(() => render()); }); return; }
   if (act?.dataset.act === 'rsvtoggle') { rsOpen = !rsOpen; render(); return; }
   if (act?.dataset.act === 'vclaim') { if (vview) runVaultClaim(vview, act.dataset.chain!, render); return; }
-  if (act?.dataset.act === 'founder') { openFounder({ name: COL.name, slug: COL.slug, deployments: COL.deployments, creator: ovr.creator, supply: COL.supply }); return; }
+  if (act?.dataset.act === 'founder') { openFounder({ name: COL.name, slug: COL.slug, deployments: COL.deployments, creator: ovr.creator, supply: COL.supply, erc6551: !!ovr.erc6551?.enabled, standard: ovr.standard, onErc6551: rec => { ovr = { ...ovr, erc6551: rec }; dynPersist(); render(); } }); return; }
   if (act?.dataset.act === 'sweep') { import('./cart').then(c => c.openSweep(cartItems(), COL.name)); return; }
   if (act) { const a = act.dataset.act; if (a === 'more') { st.limit += 60; dynFill(); } if (a === 'toggle-side') st.sidebar = !st.sidebar; if (a === 'close-side') st.sidebar = false; if (a === 'clear') st.traits.clear(); render(); return; }
   const rm = t.closest('[data-rm-trait]') as HTMLElement; if (rm) { st.traits.get(rm.dataset.rmTrait!)?.delete(rm.dataset.v!); render(); return; }

@@ -11,9 +11,13 @@ import { bridgeActivateFor, bridgeActivateHtml, bindBridgeActivateCopy, type Bri
 import { btcAny } from './btcbridgeflag';
 import { swapAny, xAny } from './swapescrowflag';
 import { seaportBlocksFor, seaportBlockHtml } from './seaportblock';
+import { api, errMsg } from './auth';
+import { OWN_WALLETS, TBA_CHAINS, tbaUrl, type TbaRec } from './tbakit';
 
 export type Dep = { chain: string; address: string };
-export type FounderCol = { name: string; slug?: string; deployments: Dep[]; creator?: string | null; supply?: number };
+export type FounderCol = { name: string; slug?: string; deployments: Dep[]; creator?: string | null; supply?: number;
+  /** ERC-6551 NFT wallets on for this collection (col:<slug>.erc6551.enabled); onErc6551 gets the saved record. */
+  erc6551?: boolean; standard?: string; onErc6551?: (rec: TbaRec) => void };
 const chains = CFG.chains as Record<string, { name: string; chainId: number; native: string; explorer: string }>;
 const DROP = parseAbi([
   'function owner() view returns (address)',
@@ -62,6 +66,7 @@ type S = {
   royTo: string; royPct: string; picked: Set<string>; amounts: Record<string, string>; all: boolean;
   prev: Record<string, Prev>; msg: string; busy: boolean; withdrawn: Set<string>; sent: Set<string>; chunkAt: Record<string, number>;
   activate: BridgeActivate | null; seaNote: string;
+  tba: { on: boolean; busy: boolean; msg: string };
 };
 let S: S | null = null; let box: HTMLElement | null = null;
 
@@ -80,7 +85,7 @@ export function openFounder(col: FounderCol) {
   document.body.appendChild(m);
   box = m.querySelector('.fndbody');
   m.addEventListener('click', e => { if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) { m.remove(); S = null; box = null; } });
-  btcEl = null; swapEl = null; xswapEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null, seaNote: '' };
+  btcEl = null; swapEl = null; xswapEl = null; S = { col, rows: [], roy: null, canSet: false, royTo: '', royPct: '', picked: new Set(), amounts: {}, all: false, prev: {}, msg: '', busy: false, withdrawn: new Set(), sent: new Set(), chunkAt: {} , activate: null, seaNote: '', tba: { on: !!col.erc6551, busy: false, msg: '' } };
   load().then(draw); bind(m); bindBridgeActivateCopy(m); bindRevshareFounder(m); initRevshareFounder(col);
   if (col.slug) bridgeActivateFor(col.slug).then(n => { if (S && n) { S.activate = n; draw(); } });
   seaportBlocksFor(col.deployments, Object.fromEntries(Object.entries(chains).map(([k, c]) => [k, c.name]))).then(r => { if (S && r.length) { S.seaNote = seaportBlockHtml(r); draw(); } });
@@ -162,6 +167,7 @@ function draw() {
       ${claimRows || '<p class="mut">No drop contracts.</p>'}
       <button class="bbtn" data-fnd="withdraw" ${S.busy || !todo.length ? 'disabled' : ''}>${S.busy ? 'Working…' : leftover}</button></div>
     <div class="fndsec"><h4>Change royalty</h4>${roy}</div>
+    ${tbaSection()}
     <div class="fndsec" id="rsvsec"></div>
     <div class="fndsec" id="rsvfund"></div>
     <div class="fndsec"><h4>Fund NFTs' ERC-6551 token-bound wallets</h4><p class="mut small"><b>This sends funds to each NFT's own ERC-6551 token-bound wallet, not to the revenue share vault.</b> Native tokens from your wallet, split evenly across this collection's token-bound wallets on the chains you pick. Undeployed wallets can already receive funds. Default: only tokens currently Active on that chain (not in escrow).</p>
@@ -231,6 +237,7 @@ function bind(m: HTMLElement) {
     if (b?.dataset.fnd === 'roy') { e.preventDefault(); doRoyalty(); }
     if (b?.dataset.fnd === 'air') { e.preventDefault(); doAirdrop(); }
   });
+  m.addEventListener('change', e => { const t = e.target as HTMLInputElement; if (t.dataset.fnd === 'tba') { t.checked = !t.checked; setTba(!S?.tba.on); } });
   m.addEventListener('change', e => {
     if (!S) return; const t = e.target as HTMLInputElement;
     if (t.dataset.fndChain) { t.checked ? S.picked.add(t.dataset.fndChain) : S.picked.delete(t.dataset.fndChain); draw(); preview().then(draw); return; }
@@ -382,4 +389,34 @@ async function doAirdrop() {
     if (S) S.msg = rejected(e) ? 'Rejected in wallet. Tap Send to resume the rest.' : `<span class="err">${esc(friendly(e))}</span>`;
   }
   if (S) { S.busy = false; draw(); }
+}
+
+// ---- ERC-6551 NFT wallets: the founder (approved submitter / contract owner()) or a MultiSea admin turns the wallet UI on
+// or off for this collection (POST /collections/<slug>/erc6551, SIWE). Nothing is deployed: every NFT's Tokenbound V3
+// account address already exists through the canonical registry; the holder creates it on first use.
+const tbaEvm = (ds: Dep[]) => (ds || []).filter(d => (TBA_CHAINS as readonly string[]).includes(d.chain));
+function tbaSection() {
+  if (!S || !S.col.slug) return '';
+  const col = S.col; const t = S.tba;
+  const head = '<h4>ERC-6551 NFT wallets</h4>';
+  if (OWN_WALLETS.has(col.slug!)) return `<div class="fndsec" id="tbasec">${head}<p class="mut small">${esc(col.name)} already gives every NFT its own wallet.</p></div>`;
+  if (col.standard === 'erc1155') return `<div class="fndsec" id="tbasec">${head}<p class="mut small">ERC-6551 wallets are for ERC-721 collections, not ERC-1155 packs.</p></div>`;
+  const evmDeps = tbaEvm(col.deployments);
+  if (!evmDeps.length) return `<div class="fndsec" id="tbasec">${head}<p class="mut small">Needs a contract on ${TBA_CHAINS.map(k => esc(chains[k]?.name || k)).join(', ')}.</p></div>`;
+  const names = evmDeps.map(d => esc(chains[d.chain]?.name || d.chain)).join(', ');
+  const skipped = (col.deployments || []).filter(d => !evmDeps.includes(d)).map(d => d.chain === 'solana' ? 'Solana' : esc(chains[d.chain]?.name || d.chain));
+  return `<div class="fndsec" id="tbasec">${head}
+    <label class="ldtog fndtog ${t.on ? 'on' : ''}"><input type="checkbox" data-fnd="tba" ${t.on ? 'checked' : ''} ${t.busy ? 'disabled' : ''}><span class="sw"></span><span><b>${t.busy ? 'Saving…' : t.on ? 'On: every NFT has its own wallet' : 'Off'}</b><span class="mut small">Gives every NFT in this collection its own ERC-6551 token-bound wallet (canonical registry, Tokenbound V3) on ${names}. No contract to deploy and no gas for you: each wallet's address already exists, and holders create it on first use. Only the NFT's current holder can send from it.${skipped.length ? ` Not on ${[...new Set(skipped)].join(', ')} (ERC-6551 is EVM-only / not supported there).` : ''}</span></span></label>
+    <p class="mut small">Turning it off only hides the wallet pages on MultiSea; wallets and anything in them keep working on-chain.${t.on ? ` <a href="${tbaUrl(col.slug!, 1)}">Example: NFT #1's wallet →</a>` : ''}</p>
+    ${t.msg ? `<p class="small">${t.msg}</p>` : ''}</div>`;
+}
+async function setTba(on: boolean) {
+  if (!S || !S.col.slug || S.tba.busy) return; const st = S;
+  st.tba.busy = true; st.tba.msg = ''; draw();
+  try {
+    const j = await api(`/collections/${st.col.slug}/erc6551`, { auth: true, body: { enabled: on } });
+    st.tba.on = !!j?.erc6551?.enabled; st.tba.msg = st.tba.on ? '<span class="ok">✓ ERC-6551 wallets are on. Each NFT page now has a Wallet button.</span>' : '<span class="ok">✓ ERC-6551 wallets are off.</span>';
+    st.col.onErc6551?.(j.erc6551);
+  } catch (e: any) { st.tba.msg = `<span class="err">${esc(errMsg(e, 'Could not save'))}</span>`; }
+  st.tba.busy = false; if (S === st) draw();
 }

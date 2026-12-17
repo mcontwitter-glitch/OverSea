@@ -42,6 +42,7 @@ import { checkDropOnChain } from './isdrop.js';
 import { verifySmartMessage } from './smartverify.js';
 import { makeOwners } from './owners.js';
 import { makeAgent8004 } from './agent8004.js';
+import { makeTba6551 } from './tba6551.js';
 import { rpcCacheTtl, rpcCacheKey } from './rpccache.js';
 import LP from '../../config/launchpad.json';
 import LPT0 from '../../config/launchpad.testnet.json'; // STAGING only (env.LP_NETWORK = 'testnet'); the live Worker never sets it
@@ -440,6 +441,7 @@ const isDropOnTestnet = (k, factory, drop) => checkDropOnChain(TCH[k], factory, 
 const launchpad = env => env?.LP_NETWORK === 'testnet'
   ? (_launchpadT ??= makeLaunchpad({ LP: { ...LP, ...LPT0.worker, approver: LPT0.worker.approver ?? LPT0.approver ?? null, platformFeeBps: LPT0.platformFeeBps }, chains: TCH, lc, bad, ADDR, admins, requireSession, isDropOnChain: isDropOnTestnet, resnapAuto }))
   : (_launchpad ??= makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSession, isDropOnChain, verifySolana: programId => verifySolanaSetup({ programId, LP, chains }), onDeployed: (env, d, chain, addr) => bridgeAuto().enqueue(env, d, chain, addr), resnapAuto, autoApprove: autoApprove() }));
+let _tba; const tba6551 = () => (_tba ??= makeTba6551({ bad, requireSession, canEdit, getCollection, saveCollectionPatch, SLUG }));
 let _partner; const partner = () => (_partner ??= makePartner({ LP, chains, lc, bad, ADDR, HASH, admins, requireSession, launchpad: launchpad(), growth: growth(), now: () => Date.now() }));
 const linkBridge = (...a) => makeLinkBridge({ chains, lc, saveCollectionPatch })(...a);
 const publishBridged0 = (...a) => makePublishBridged({ lc, linkBridge })(...a);
@@ -549,6 +551,7 @@ async function handle(req, env, url, ctx) {
     const h = await holderAllow().handle(req, env, url, p, M, body); if (h !== undefined) return h;
   }
   { const l = await launchpad(env).handle(req, env, url, p, M, body); if (l !== undefined) return l; }
+  { const t = await tba6551().handle(req, env, p, M, body); if (t !== undefined) { if (M === 'POST' && t?.ok) await env.COLLECTIONS.delete('snap:col:' + p[1]).catch(() => {}); return t; } }
   { const pt = await partner().handle(req, env, url, p, M, body); if (pt !== undefined) return pt; }
 
   // --- SIWE ---

@@ -45,6 +45,7 @@ else if (path === '/bundles') import('./bundles');
 else if (/^\/w\/\d{1,5}$/.test(path)) import('./footwallet');
 else if (/^\/w\/multi-islands\/\d{1,3}$/.test(path)) import('./islandkit').then(k => localStorage.getItem('multisea-iw2-force') === '1' || k.iwLive()).catch(() => false).then(v => (v ? import('./islandwallet2') : import('./islandwallet')));
 else if (path === '/deploy-island-wallets') import('./islandwalletdeploy');
+else if (/^\/w\/[a-z0-9-]{1,40}\/\d{1,7}$/.test(path)) import('./tbawallet'); // ERC-6551 NFT wallet for collections that turned it on
 else if (path === '/quests' || /^\/u\/0x[0-9a-fA-F]{40}$/.test(path)) import('./quests');
 else if (m && CFG.collections.some(c => c.slug === m[1])) import('./collection');
 else if (m) import('./collection');

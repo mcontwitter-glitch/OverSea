@@ -23,6 +23,7 @@ import { keccak256, encodeAbiParameters, concat, recoverTypedDataAddress, recove
 import { privateKeyToAccount } from 'viem/accounts';
 import { solKey, solName, dropApprovalDigest as solDigest, recoverSolApprover } from './solanadrop.js';
 import { checkSolDrop } from './soldrop.js';
+import { tbaRecord } from './tba6551.js';
 
 export const PHASE_T = [{ name: 'start', type: 'uint64' }, { name: 'end', type: 'uint64' }, { name: 'price', type: 'uint128' }, { name: 'maxPerWallet', type: 'uint32' }, { name: 'maxSupply', type: 'uint32' }, { name: 'merkleRoot', type: 'bytes32' }];
 export const INIT_T = [{ type: 'tuple', components: [
@@ -289,6 +290,13 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
       out.bridgePrepay = { chain: bp.chain, dropId: bp.dropId, eids: (Array.isArray(bp.eids) ? bp.eids : []).map(Number).filter(Number.isInteger).slice(0, 10), tx: bp.tx };
     // Bitcoin (Ordinals) bridge: the creator asked to enable it; the site calls the BTC bridge factory right after the drop deploy.
     if (b.btcBridge === true) out.btcBridge = true;
+    // ERC-6551 NFT wallets (the create form's "ERC-6551 Token-Bound Accounts" type): a standard ERC-721 drop whose tokens
+    // get Tokenbound V3 accounts through the canonical registry. Same contracts and approval as erc721; copied to col:<slug>.
+    if (b.erc6551 === true || b.nftType === 'erc6551') {
+      if (isAgent) bad('agent drops already have their own token wallet');
+      if (isPack) bad('ERC-6551 wallets are for ERC-721 drops, not card packs');
+      out.erc6551 = true;
+    }
     return out;
   }
 
@@ -578,6 +586,8 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
         if (d.nftType === 'packs') { col.standard = 'erc1155'; col.nftType = 'packs'; col.cardDeployments = deployments.filter(x => x.cards).map(x => ({ chain: x.chain, address: x.cards })); if (d.mode === 'multichain') col.escrow = (col.escrow || []).concat(d.chains.map(k => LP.packDrops?.escrows?.[k]).filter(Boolean).map(address => ({ chain: Object.keys(LP.packDrops?.escrows || {}).find(k => lc(LP.packDrops.escrows[k]) === lc(address)), address: lc(address) })).filter(x => x.chain && x.address && x.address !== ZERO)); }
         // Multichain: the shared per-chain escrow holds every non-Active copy, so it is excluded from holder counts.
         if (d.mode === 'multichain') col.escrow = deployments.flatMap(x => [...new Set([LP.omniEscrows?.[x.chain], LP.solana?.v2?.escrows?.[x.chain]].filter(Boolean).map(lc))].map(address => ({ chain: x.chain, address }))).filter(x => x.address !== ZERO && x.chain !== 'solana');
+        // ERC-6551 wallets chosen at launch turn on with the first deploy; a later founder change (col.erc6551) is kept.
+        if (d.erc6551 && col.erc6551 === undefined) col.erc6551 = tbaRecord(true, lc(d.submitter), 'launch', now());
         await K.put('col:' + d.slug, JSON.stringify(col));
         if (onDeployed) await onDeployed(env, live, chain, address).catch(e => console.log('bridge enqueue failed', e?.message));
         return { ok: true, drop: pub(live) };
