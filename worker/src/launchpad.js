@@ -22,6 +22,7 @@
 import { keccak256, encodeAbiParameters, concat, recoverTypedDataAddress, recoverMessageAddress, toBytes } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { solKey, solName, dropApprovalDigest as solDigest, recoverSolApprover } from './solanadrop.js';
+import { checkSolDrop } from './soldrop.js';
 
 export const PHASE_T = [{ name: 'start', type: 'uint64' }, { name: 'end', type: 'uint64' }, { name: 'price', type: 'uint128' }, { name: 'maxPerWallet', type: 'uint32' }, { name: 'maxSupply', type: 'uint32' }, { name: 'merkleRoot', type: 'bytes32' }];
 export const INIT_T = [{ type: 'tuple', components: [
@@ -548,10 +549,12 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
         if (chain === 'solana') { // the Drop account must be owned by the MultiSea program and carry this drop's collection id
           if (!d.solana || !SOLP) bad('no Solana side for this drop');
           const acct = String(b.address || ''); try { solKey(acct); } catch { bad('bad Solana address'); }
-          const r = await fetch(LP.solana.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getAccountInfo', params: [acct, { encoding: 'base64', commitment: 'confirmed' }] }) }).then(x => x.json()).catch(() => null);
-          const v = r?.result?.value; const raw = v ? Uint8Array.from(atob(v.data[0]), c => c.charCodeAt(0)) : null;
-          const cid = collectionIdOf(d.slug, lc(d.submitter)).slice(2); const got = raw && raw.length >= 40 ? [...raw.slice(8, 40)].map(x => x.toString(16).padStart(2, '0')).join('') : '';
-          if (!v || v.owner !== SOLP || got !== cid) bad('address is not this drop on the MultiSea Solana program');
+          // Checked across every configured Solana RPC (solRpcList); collectionId is at bytes 40..72 of the Drop account.
+          const cid = collectionIdOf(d.slug, lc(d.submitter)).slice(2);
+          const chk = await checkSolDrop(LP, acct, SOLP, cid);
+          if (chk === 'error') bad('could not verify the Solana drop right now (Solana RPC error) — tap the button to retry', 503);
+          if (chk === 'missing') bad('the Solana drop account is not on-chain yet (not deployed or not confirmed) — wait a few seconds, then tap the button to retry');
+          if (chk !== 'ok') bad('address is not this drop on the MultiSea Solana program');
           const live = { ...d, solana: { ...d.solana, drop: acct } }; await K.put('ldrop:' + d.slug, JSON.stringify(live));
           return { ok: true, drop: pub(live) };
         }
