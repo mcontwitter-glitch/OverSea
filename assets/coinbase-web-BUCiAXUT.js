@@ -1,1 +1,0 @@
-export{t as autoConnectCoinbaseWalletSDK,n as connectCoinbaseWalletSDK}from"./coinbase-web-abd4R7t9.js";
