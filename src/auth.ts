@@ -13,6 +13,12 @@ export function getSession(): Sess | null {
   try { const s = JSON.parse(sessionStorage.getItem(KEY) || 'null'); if (s && s.exp > Date.now() + 5000 && s.address === wallet.address?.toLowerCase()) return s; } catch {}
   return null;
 }
+/** The saved sign-in even if the connected EVM wallet changed or disconnected (OmniDrop deploy: another EVM wallet may pay the gas
+ *  while the creator's sign-in fetches the deploy approval). Tab-scoped like the session itself. */
+export function savedSession(): Sess | null {
+  try { const s = JSON.parse(sessionStorage.getItem(KEY) || 'null'); if (s && s.exp > Date.now() + 5000 && s.token) return s; } catch {}
+  return null;
+}
 export async function signIn(statement = 'Sign in to MultiSea', resources?: string[]): Promise<Sess> {
   if (!wallet.address) { openConnect(); throw new Error('Connect a wallet first'); }
   const cur = getSession(); if (cur) return cur;
@@ -45,17 +51,20 @@ export async function signIn(statement = 'Sign in to MultiSea', resources?: stri
   sessionStorage.setItem(KEY, JSON.stringify(s)); return s;
 }
 const toHex = (s: string) => '0x' + [...new TextEncoder().encode(s)].map(b => b.toString(16).padStart(2, '0')).join('');
-export async function api(path: string, opts: { method?: string; body?: any; raw?: Blob; auth?: boolean; statement?: string } = {}) {
+export async function api(path: string, opts: { method?: string; body?: any; raw?: Blob; auth?: boolean; statement?: string; savedSession?: boolean } = {}) {
   const send = async (fresh = false) => {
-    const hadCached = !fresh && !!getSession();
+    // savedSession: use the creator's saved sign-in even if another EVM wallet is connected now (never prompts that wallet to sign in).
+    const saved = opts.auth && opts.savedSession && !getSession() ? savedSession() : null;
+    const hadCached = !fresh && !!(getSession() || saved);
     const h: Record<string, string> = {};
-    if (opts.auth) { const s = await signIn(opts.statement); h.authorization = 'Bearer ' + s.token; }
+    if (opts.auth) { const s = saved || await signIn(opts.statement); h.authorization = 'Bearer ' + s.token; }
     if (opts.body) h['content-type'] = 'application/json';
     if (opts.raw) h['content-type'] = opts.raw.type;
     const r = await fetch(API + path, { method: opts.method || (opts.body || opts.raw ? 'POST' : 'GET'), headers: h, body: opts.raw || (opts.body ? JSON.stringify(opts.body) : undefined) });
     const j = await r.json().catch(() => ({}));
     if (r.status === 401 && opts.auth) {
       sessionStorage.removeItem(KEY);
+      if (saved) throw new Error('Your creator sign-in expired. Switch back to the creator wallet and sign in again.');
       if (hadCached) return send(true);
     }
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);

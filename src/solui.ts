@@ -39,7 +39,7 @@ async function sendAccounts(payer: PublicKey, dstEid: number, receiver: string) 
 
 /** Creator: create the drop's Solana side (creator pays the rent), then record it with the Worker. Returns the Drop account. */
 export async function deploySolanaDrop(slug: string, onTx: (sig: string) => void): Promise<string> {
-  const a = await api('/launchpad/approval/' + slug, { auth: true, body: { chain: 'solana' } });
+  const a = await api('/launchpad/approval/' + slug, { auth: true, savedSession: true, body: { chain: 'solana' } });
   if (!solWallet.pubkey) throw new Error('Connect Phantom or Solflare (the Solana wallet you entered when you created the drop).');
   if (solWallet.pubkey.toBase58() !== a.creator) throw new Error(`Connect the Solana wallet ${a.creator}: MultiSea approved the drop for that wallet.`);
   const p = a.params; const { sig, recoveryId } = O.splitApprovalSig(a.signature);
@@ -47,7 +47,7 @@ export async function deploySolanaDrop(slug: string, onTx: (sig: string) => void
     maxSupply: p.maxSupply, hubEid: p.hubEid, eids: p.eids, phases: p.phases.map((x: any) => ({ start: BigInt(x.start), end: BigInt(x.end), maxPerWallet: x.maxPerWallet, maxSupply: x.maxSupply, merkleRoot: O.hex32(x.merkleRoot), price: BigInt(x.price) })) };
   const drop = O.dropPda(a.collectionId, PID());
   if (!(await solConn.getAccountInfo(drop))) onTx(await sendSol([O.createDropIx({ creator: solWallet.pubkey, cid: a.collectionId, params, deadline: BigInt(a.deadline), sig, recoveryId }, PID())], 400_000, { landed: async () => !!(await solConn.getAccountInfo(drop)) }));
-  await api('/launchpad/deployed/' + slug, { auth: true, body: { chain: 'solana', address: drop.toBase58() } });
+  await api('/launchpad/deployed/' + slug, { auth: true, savedSession: true, body: { chain: 'solana', address: drop.toBase58() } });
   return drop.toBase58();
 }
 

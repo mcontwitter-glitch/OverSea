@@ -70,7 +70,7 @@ function factoryAbi(onchain: boolean, multi: boolean): Abi {
 }
 
 export async function deployOn(slug: string, k: string, onTx: (h: string) => void): Promise<Address> {
-  const a = await api('/launchpad/approval/' + slug, { auth: true, body: { chain: k } });
+  const a = await api('/launchpad/approval/' + slug, { auth: true, savedSession: true, body: { chain: k } });
   if (a.kind === 'packs' || a.mode === 'packs') return deployPackOn(slug, k, a, onTx);
   const onchain = a.kind === 'onchain';
   const multi = a.mode === 'multichain'; const fn = multi ? 'createOmniDrop' : 'createDrop';
@@ -82,7 +82,7 @@ export async function deployOn(slug: string, k: string, onTx: (h: string) => voi
     const impl = await pub.readContract({ address: a.factory, abi: FX, functionName: 'omniImplementation' }) as Address;
     const drop = getContractAddress({ opcode: 'CREATE2', from: a.factory, salt: a.collectionId, bytecode: `0x3d602d80600a3d3981f3363d3d373d3d3d363d73${impl.slice(2).toLowerCase()}5af43d82803e903d91602b57fd5bf3` });
     if (!(await pub.readContract({ address: a.factory, abi: FX, functionName: 'isDrop', args: [drop] }))) throw new Error('this collection ID is already used on ' + k);
-    await api('/launchpad/deployed/' + slug, { auth: true, body: { chain: k, address: drop } });
+    await api('/launchpad/deployed/' + slug, { auth: true, savedSession: true, body: { chain: k, address: drop } });
     return drop;
   }
   const w = await walletOn(k);
@@ -95,7 +95,7 @@ export async function deployOn(slug: string, k: string, onTx: (h: string) => voi
   let drop: Address | null = null;
   for (const l of r.logs) { if (l.address.toLowerCase() !== a.factory.toLowerCase()) continue; try { const e: any = decodeEventLog({ abi, data: l.data, topics: l.topics }); if (e.eventName === 'DropCreated' || e.eventName === 'OmniDropCreated') drop = e.args.drop; } catch {} }
   if (!drop) throw new Error('no DropCreated event in the receipt');
-  await api('/launchpad/deployed/' + slug, { auth: true, body: { chain: k, address: drop } });
+  await api('/launchpad/deployed/' + slug, { auth: true, savedSession: true, body: { chain: k, address: drop } });
   return drop;
 }
 
@@ -180,7 +180,7 @@ async function deployPackOn(slug: string, k: string, a: any, onTx: (h: string) =
   const pub = readClient(k);
   if (await pub.readContract({ address: a.factory, abi, functionName: 'usedSalt', args: [a.collectionId] })) {
     const drop = await pub.readContract({ address: a.factory, abi, functionName: 'predictPacks', args: [a.collectionId] }) as Address;
-    await api('/launchpad/deployed/' + slug, { auth: true, body: { chain: k, address: drop } });
+    await api('/launchpad/deployed/' + slug, { auth: true, savedSession: true, body: { chain: k, address: drop } });
     return drop;
   }
   const w = await walletOn(k);
@@ -200,6 +200,6 @@ async function deployPackOn(slug: string, k: string, a: any, onTx: (h: string) =
     } catch {}
   }
   if (!drop) throw new Error('no PackDropCreated event in the receipt');
-  await api('/launchpad/deployed/' + slug, { auth: true, body: { chain: k, address: drop, cards } });
+  await api('/launchpad/deployed/' + slug, { auth: true, savedSession: true, body: { chain: k, address: drop, cards } });
   return drop;
 }

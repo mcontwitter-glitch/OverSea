@@ -167,8 +167,10 @@ export function openWalletMenu(onDisconnect?: () => void) {
     <div data-wm="bal" class="wbalbox"><span class="mut small"><span class="spin"></span> Loading balance…</span></div>
     <div style="display:grid;gap:10px;margin-top:14px">
       <a class="bbtn ghost" href="/u/${esc(wallet.address.toLowerCase())}">My profile</a><a class="bbtn ghost" href="/me/profile">Edit profile</a><a class="bbtn ghost" href="/my-packs">My packs</a><a class="bbtn ghost" href="/holders">Holder area</a>
-      <button class="bbtn ghost" data-wm="out">Disconnect</button></div>`);
+      <button class="bbtn ghost" data-wm="switch">Switch EVM wallet</button><button class="bbtn ghost" data-wm="out">Disconnect</button></div>`);
   m.querySelector('[data-wm=out]')!.addEventListener('click', () => { m.remove(); disconnect(); onDisconnect?.(); });
+  // Switch EVM wallet: open the connect window (EVM wallets + Coinbase + social sign-in) without disconnecting first. The Solana wallet stays connected.
+  m.querySelector('[data-wm=switch]')!.addEventListener('click', () => { m.remove(); openConnect(); });
   const addr = wallet.address, box = m.querySelector('[data-wm=bal]') as HTMLElement;
   import('./walletbal').then(b => b.balancesHtml(addr)).then(h => { if (wallet.address === addr) box.innerHTML = h; })
     .catch(() => { box.innerHTML = '<p class="err small">Couldn’t read balances right now. Close and reopen to retry.</p>'; });

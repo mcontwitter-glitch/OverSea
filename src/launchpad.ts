@@ -11,7 +11,7 @@ import { gasPrice } from './txgas';
 import { LP_LIVE, factoryOn, factoryForDrop } from './lpchain';
 import { readProgress, writeBatch, finalizeOn, planBatches, mimeOf, fmtBytes, attrsJson, type ArtRow, ONCHAIN_ACCEPT, ONCHAIN_MAX } from './onchainart';
 import { SOLANA_ON, SOL_SOON, solSoonChip, onSolanaFlag } from './solflag';
-import { getSession, signIn } from './auth';
+import { getSession, savedSession, signIn } from './auth';
 import { FLAT_FEE_USD } from './xpaycore';
 import { AGENT_UI, AGENT_PREVIEW, isAgentDrop, agentCard, attackBox, demoAgents, ORA_FEE_WEI, type AgentView } from './agentdrop';
 import { isPackDrop, packMintBox, mintPack, fillPackMintQuote } from './packs';
@@ -137,7 +137,8 @@ function qtyHint(d: Drop, k: string) {
   return `<div class="ldhint">💡 Buy 3+ to save: cross-chain cost ≈ $${per(3).toFixed(2)}/NFT at 3 vs $${per(1).toFixed(2)} at 1 (one confirm covers the whole mint). Base is cheapest at ≈ $${base.toFixed(2)}.</div>`;
 }
 function mintBox(d: Drop) {
-  const R = d as any; const isCreator = !!getSession() && mine.has(d.slug);
+  const R = d as any; // OmniDrop: the creator's saved sign-in keeps the deploy card while another EVM wallet is connected to pay the gas.
+  const isCreator = (!!getSession() || (isMulti(d) && !!creatorSess())) && mine.has(d.slug);
   const undeployed = R.remote && LP_LIVE ? d.chains.filter(c => !R.addresses?.[c.chain]) : [];
   const solTodo = SOLANA_ON && R.remote && LP_LIVE && !!R.raw?.solana && !R.raw.solana.drop;
   const dep = isCreator && (undeployed.length || solTodo) ? deployBox(d, [...undeployed.map(c => c.chain), ...(solTodo ? ['solana'] : [])]) : '';
@@ -170,7 +171,7 @@ function mintBox(d: Drop) {
    ${real ? (realMsg ? `<div class="okbox small">${realMsg}</div>` : '') : isMulti(d) && pend ? pendBox(d) : demoMsg ? `<div class="okbox small">${demoMsg}</div>` : ''}
    ${real ? '<p class="mut small">Real transaction: the price is quoted on-chain, gas is estimated (+25%), then your wallet asks you to sign. MultiSea fee 0.5% is included in the price.</p>' : '<p class="mut small">Demo / testnet stub: this preview never sends a transaction. In production the button simulates the mint, sets an explicit gas limit (+25%), then asks your wallet to sign.</p>'}</div>${dep}${artBox(d)}${holderRefreshBox(d)}`;
 }
-let mine = new Set<string>(); async function loadMine() { mine = new Set(); if (!LP_LIVE || !getSession() || !apiFeatures.includes('launchpad')) return; try { const j = await import('./auth').then(a => a.api('/launchpad/mine', { auth: true })); mine = new Set(j.drops.map((x: any) => x.slug)); } catch {} }
+let mine = new Set<string>(); async function loadMine() { mine = new Set(); if (!LP_LIVE || !creatorSess() || !apiFeatures.includes('launchpad')) return; try { const j = await import('./auth').then(a => a.api('/launchpad/mine', { auth: true, savedSession: true })); mine = new Set(j.drops.map((x: any) => x.slug)); } catch {} }
 // Reveal (delayed-reveal drops): creator + on-chain owner only, contract not revealed yet. ?mockreveal on localhost = UI preview.
 type RevSt = { revealed: boolean; frozen: boolean; owner: string } | null;
 const revCache: Record<string, RevSt | 'loading' | 'err'> = {}; let revURI = ''; let revStored = ''; let revStep: '' | 'confirm' = ''; let revCustom = false; let revBusy = false; let revMsg = '';
@@ -242,12 +243,30 @@ function artBox(d: Drop) {
       ${artMsg ? `<p class="small" style="margin-top:8px">${artMsg}</p>` : ''}`}
   </div>`;
 }
+/** Creator sign-in for the deploy card: the connected wallet's session, or (OmniDrop) the creator's saved sign-in from this tab. */
+const creatorSess = () => getSession() || savedSession();
+/** Raw RPC "insufficient funds" on deploy -> say which wallet is short and what to do. */
+function depErr(e: any) {
+  const m = String(e?.shortMessage || e?.message || e);
+  if (/exceeds the balance|insufficient funds/i.test(m) && wallet.address) return `The connected EVM wallet ${shortA(wallet.address)} doesn't have enough ${depBusy && depBusy !== 'solana' ? ((chains as any)[depBusy]?.native || 'ETH') + ' on ' + cn(depBusy) : 'funds'} to pay this deploy (gas${depBusy === HUB ? '' : ' + fees'}). Add funds to that wallet, or tap "Switch EVM wallet" above to pay from another EVM wallet${(curDrop ? isMulti(curDrop) : true) ? '' : ' that holds the creator address'}.`;
+  return m;
+}
+let curDrop: Drop | null = null;
+const shortA = (a: string) => a.slice(0, 6) + '…' + a.slice(-4);
+function payerBox(d: Drop) {
+  const cs = creatorSess(); const creator = cs?.address || ''; const cur = (wallet.address || '').toLowerCase();
+  const sw = `<button type="button" class="obtn sm" data-act="evmwallet">${cur ? 'Switch EVM wallet' : 'Connect EVM wallet'}</button>`;
+  if (!isMulti(d)) return `<p class="small ldpay" style="margin-top:8px">EVM wallet paying the gas: ${cur ? `<span class="mono" data-addr="${esc(cur)}">${esc(shortA(cur))}</span>` : '<span class="mut">none connected</span>'} ${sw}<br><span class="mut">Single-chain drops must be deployed by the creator wallet <span class="mono">${esc(shortA(creator))}</span>. Another wallet app is fine if it holds that same address.</span></p>`;
+  const other = !!cur && cur !== creator;
+  return `<p class="small ldpay" style="margin-top:8px">EVM wallet paying the gas: ${cur ? `<span class="mono" data-addr="${esc(cur)}">${esc(shortA(cur))}</span>${wallet.name ? ` <span class="mut">(${esc(wallet.name)})</span>` : ''}` : '<span class="mut">none connected</span>'} ${sw}<br><span class="mut">${other ? `Paying from a different wallet than the creator <span class="mono">${esc(shortA(creator))}</span>. ` : ''}OmniDrop: any EVM wallet can pay the deploy gas. The drop is still owned by the creator wallet you signed in with.</span>${other ? ` <button type="button" class="obtn sm" data-act="backcreator">Use the creator wallet</button>` : ''}</p>`;
+}
 function deployBox(d: Drop, todo: string[]) {
   const ok = todo.filter(k => k === 'solana' || factoryForDrop(d, k)).sort((a, b) => (b === HUB ? 1 : 0) - (a === HUB ? 1 : 0) + (a === 'solana' ? 1 : 0) - (b === 'solana' ? 1 : 0)); // Solana last
   return `<div class="fcard ldmintbox" style="margin-top:14px"><div class="gh">Deploy your drop <span class="mut small">you are the creator</span></div>
    <p class="mut small">MultiSea approved this drop. Deploying creates your contract through the MultiSea factory with MultiSea's signed approval; you pay the gas and own the contract.${isMulti(d) ? ' Deploy on every chain (Base, the supply hub, first).' : ''}</p>
-   ${!getSession() ? '<button class="bbtn sm" data-act="lsignin">Sign in to deploy</button>' : (ok.length ? `<button class="bbtn sm" data-deploy="${ok.join(',')}" ${depBusy ? 'disabled' : ''} style="margin:4px 4px 0 0">${depBusy ? `<span class="spin"></span> Deploying on ${esc(cn(depBusy))}…` : ok.length > 1 ? 'Deploy on all chains' : `Deploy on ${esc(cn(ok[0]))}`}</button>${ok.length > 1 ? `<p class="mut small" style="margin-top:6px">${ok.map(k => esc(cn(k))).join(' → ')}. Your wallet asks you to confirm once per chain.</p>` : ''}` : (isOnchainDrop(d) && !todo.every(k => k === 'solana' || factoryForDrop(d, k)) ? '<p class="mut small">On-chain art factories are not deployed yet. MultiSea enables them from /deploy-onchain-factories, then records the addresses in config.</p>' : ''))}
-   ${ok.includes('solana') && getSession() ? `<p class="small" style="margin-top:8px">Solana wallet (the one you entered when creating the drop): ${solAddr ? `<span class="mono">${esc(solAddr.slice(0, 4))}…${esc(solAddr.slice(-4))}</span>` : '<button type="button" class="obtn sm" data-solact="connect" data-solw="phantom">Phantom</button> <button type="button" class="obtn sm" data-solact="connect" data-solw="solflare">Solflare</button>'}</p>` : ''}
+   ${creatorSess() ? payerBox(d) : ''}
+   ${!creatorSess() ? '<button class="bbtn sm" data-act="lsignin">Sign in to deploy</button>' : (ok.length ? `<button class="bbtn sm" data-deploy="${ok.join(',')}" ${depBusy ? 'disabled' : ''} style="margin:4px 4px 0 0">${depBusy ? `<span class="spin"></span> Deploying on ${esc(cn(depBusy))}…` : ok.length > 1 ? 'Deploy on all chains' : `Deploy on ${esc(cn(ok[0]))}`}</button>${ok.length > 1 ? `<p class="mut small" style="margin-top:6px">${ok.map(k => esc(cn(k))).join(' → ')}. Your wallet asks you to confirm once per chain.</p>` : ''}` : (isOnchainDrop(d) && !todo.every(k => k === 'solana' || factoryForDrop(d, k)) ? '<p class="mut small">On-chain art factories are not deployed yet. MultiSea enables them from /deploy-onchain-factories, then records the addresses in config.</p>' : ''))}
+   ${ok.includes('solana') && creatorSess() ? `<p class="small" style="margin-top:8px">Solana wallet (the one you entered when creating the drop): ${solAddr ? `<span class="mono">${esc(solAddr.slice(0, 4))}…${esc(solAddr.slice(-4))}</span>` : '<button type="button" class="obtn sm" data-solact="connect" data-solw="phantom">Phantom</button> <button type="button" class="obtn sm" data-solact="connect" data-solw="solflare">Solflare</button>'}</p>` : ''}
    ${solSoon(d) ? `<p class="mut small" style="margin-top:6px"><img class="cl" src="/logos/solana.svg" alt=""> ${SOL_SOON} (deploys last)</p>` : ''}
    ${depMsg ? `<p class="small" style="margin-top:8px">${depMsg}</p>` : ''}</div>`;
 }
@@ -479,6 +498,7 @@ function render() {
   if (!slug) return listPage();
   if (slug === 'create') return;
   const d = findDrop(slug);
+  curDrop = d || null;
   if (!d) { app.innerHTML = `${navHtml('launchpad')}<section class="page"><h2>Drop not found</h2><p><a href="/launchpad">Back to Launchpad</a></p></section>`; return; }
   dropPage(d);
   const sc = app.querySelector<HTMLElement>('[data-solcard]'); if (sc) import('./solui').then(m => m.mountSolCard(sc, d as any)).catch(() => {});
@@ -552,6 +572,8 @@ app.addEventListener('click', e => {
     })().catch(e => { hsMsg = `<span class="err">${esc(e?.shortMessage || e?.message || e)}</span>`; }).finally(() => { hsBusy = false; render(); });
     return;
   }
+  if (el.dataset.act === 'evmwallet') { openConnect(); return; }
+  if (el.dataset.act === 'backcreator') { depMsg = 'To use the creator wallet again: tap the wallet button (top right), Disconnect, then Connect wallet and pick the creator wallet. Your sign-in as the creator stays in this tab.'; render(); return; }
   if (el.dataset.act === 'lsignin') { (wallet.address ? signIn('Sign in to MultiSea to deploy your drop') : Promise.resolve(openConnect()).then(() => { throw new Error('Connect your wallet, then sign in.'); })).then(loadMine).then(render).catch(e => { depMsg = `<span class="err">${esc(e?.message || e)}</span>`; render(); }); return; }
   if (el.dataset.art === 'upload' || el.dataset.art === 'finalize') {
     const R = d as any; const addrs = R.addresses || {};
@@ -605,7 +627,9 @@ app.addEventListener('click', e => {
     })().catch(e => { artMsg = `<span class="err">${esc(e?.shortMessage || e?.message || e)}</span>`; }).finally(() => { artBusy = ''; render(); });
     return;
   }
-  if (el.dataset.deploy) { const list = el.dataset.deploy.split(','); const done: string[] = []; depMsg = '';
+  if (el.dataset.deploy) { if (!wallet.address) { openConnect(); depMsg = 'Connect the EVM wallet that will pay the deploy gas, then tap Deploy again.'; render(); return; }
+    if (!isMulti(d) && creatorSess() && wallet.address.toLowerCase() !== creatorSess()!.address) { depMsg = `<span class="err">Single-chain drops must be deployed by the creator wallet ${esc(shortA(creatorSess()!.address))}. Switch back to it: tap the wallet button (top right), Disconnect, then Connect wallet and pick the creator wallet.</span>`; render(); return; }
+    const list = el.dataset.deploy.split(','); const done: string[] = []; depMsg = '';
     const one = (k: string) => k === 'solana' ? import('./solui').then(m => m.deploySolanaDrop(d.slug, h => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')}. ` : ''}Solana transaction sent: ${txL(k, h)}`; render(); })) : (isAgentDrop(d) ? import('./agentdrop').then(m => m.deployAgentOn(d.slug, k, h => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')}. ` : ''}${esc(cn(k))} transaction sent: ${txL(k, h)}`; render(); })) : import('./lpchain').then(m => m.deployOn(d.slug, k, h => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')}. ` : ''}${esc(cn(k))} transaction sent: ${txL(k, h)}`; render(); })));
     (async () => { for (const k of list) { depBusy = k; render(); const a = await one(k); if (k !== 'solana') (d as any).addresses = { ...(d as any).addresses, [k]: a }; d.deployed = true; done.push(k); }
       depMsg = `✓ Deployed on ${done.map(c => esc(cn(c))).join(', ')}.`;
@@ -617,7 +641,7 @@ app.addEventListener('click', e => {
           depMsg = `✓ Deployed on ${done.map(c => esc(cn(c))).join(', ')}. ✓ Bitcoin bridge enabled on ${esc(cn(bk))}.`; }
         catch (e: any) { depMsg = `✓ Deployed on ${done.map(c => esc(cn(c))).join(', ')}. <span class="err">Bitcoin bridge not enabled: ${esc(e?.shortMessage || e?.message || e)}</span> You can enable it later from the Founders tab.`; } }
       await refreshRemote(); })()
-      .catch(e => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')} deployed. ` : ''}<span class="err">${depBusy ? esc(cn(depBusy)) + ': ' : ''}${esc(e?.shortMessage || e?.message || e)}</span> Tap the button to continue from there.`; refreshRemote().catch(() => {}); }).finally(() => { depBusy = ''; render(); }); return; }
+      .catch(e => { depMsg = `${done.length ? `✓ ${done.map(c => esc(cn(c))).join(', ')} deployed. ` : ''}<span class="err">${depBusy ? esc(cn(depBusy)) + ': ' : ''}${esc(depErr(e))}</span> Tap the button to continue from there.`; refreshRemote().catch(() => {}); }).finally(() => { depBusy = ''; render(); }); return; }
   if (el.dataset.act === 'mintpack') {
     const tier = +((app.querySelector('[data-tier]') as HTMLSelectElement)?.value || 1);
     const q = +((app.querySelector('[data-qty]') as HTMLInputElement)?.value || 1);
