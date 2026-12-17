@@ -5,6 +5,8 @@ import { createWalletClient, custom, formatUnits, parseAbi, keccak256, toHex, ty
 import CFG from '../config/collections.json';
 import { wallet, readClient, bulkClient, ensureChain, vchain, friendly } from './wallet';
 import { esc, short } from './gx';
+import { ipfsPath, decodeDataJson } from './datauri';
+import { THIRDWEB_CLIENT_ID } from './embedded';
 import { xFactory, X_EIDS } from './swapescrowflag';
 
 type Dep = { chain: string; address: string };
@@ -113,7 +115,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     spokes: [] as { chain: string; eid: number; units: bigint }[], owed: new Map<string, number>(),
     sChain: refs[0].chain, sIds: '', sTo: '', sFee: null as bigint | null, sApproved: null as boolean | null,
     bUnits: '1', bDest: 'any', bTo: '', bFee: null as bigint | null, bCost: null as bigint | null,
-    busy: false, msg: '', loaded: false,
+    busy: false, msg: '', loaded: false, img: '', imgFor: '',
   };
   const ref = (k: string) => refs.find(r => r.chain === k);
   const load = async () => {
@@ -129,8 +131,20 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
         await Promise.all(refs.map(async r => { const n = await readClient(r.chain).readContract({ address: r.vault, abi: XV, functionName: 'owedCount', args: [who] }).catch(() => 0n); S.owed.set(r.chain, Number(n)); }));
       }
     } catch (e) { S.msg = '<span class="err">' + esc(friendly(e, hubChain)) + '</span>'; }
+    if (S.token && S.imgFor !== S.token) { S.imgFor = S.token; loadImg(S.token).catch(() => {}); }
     S.loaded = true; await quote();
   };
+  /** Token image from the token's contractURI metadata (ipfs:// pinned or data: JSON), same source the single-chain Token tab uses. */
+  const loadImg = async (tok: Hex) => {
+    const uri = String(await readClient(hubChain).readContract({ address: tok, abi: parseAbi(['function contractURI() view returns (string)']), functionName: 'contractURI' }) || '');
+    if (!uri) return;
+    let j: any = null;
+    if (/^data:application\/json/i.test(uri)) j = decodeDataJson(uri);
+    else { const u = gw(uri); if (u) { const r = await fetch(u); if (r.ok) j = await r.json().catch(() => null); } }
+    const img = j && typeof j.image === 'string' ? gw(j.image) : '';
+    if (img) { S.img = img; draw(); }
+  };
+  const gw = (u: string) => { const p = ipfsPath(u); if (p) return GW + p; return /^https:\/\/\S+$/i.test(u) ? u : (/^data:image\/(png|jpeg|gif|webp|svg\+xml)[;,]/i.test(u) ? u : ''); };
   let qn = 0;
   const quote = async () => {
     const my = ++qn; const who = wallet.address as Hex | undefined;
@@ -158,7 +172,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     const owed = [...S.owed.entries()].filter(([, n]) => n > 0);
     const destOpts = '<option value="any"' + (S.bDest === 'any' ? ' selected' : '') + '>Any chain (random)</option>' + S.spokes.map(s => '<option value="' + esc(s.chain) + '"' + (S.bDest === s.chain ? ' selected' : '') + '>' + cname(s.chain) + ' (' + s.units + ' in stock)</option>').join('');
     const bu = Number(S.bUnits), needApprove = S.bCost != null && (S.allow ?? 0n) < S.bCost;
-    el.innerHTML = '<div class="swbox"><h3>404 swap</h3>'
+    el.innerHTML = '<div class="swbox"><h3' + (S.img ? ' style="display:flex;align-items:center;gap:10px"' : '') + '>' + (S.img ? '<img src="' + esc(S.img) + '" alt="" width="40" height="40" style="object-fit:cover;border-radius:8px">' : '') + '404 swap</h3>'
       + '<p class="small">Token <b>' + esc(S.symbol) + '</b> lives on <b>' + cname(hubChain) + '</b>' + (S.token ? ' (<span class="mono">' + esc(short(S.token)) + '</span>)' : '') + '. NFTs in the pool: ' + inv + ' · total ' + S.total + ' / ' + S.supply + '.'
       + (who && S.bal != null ? ' Your balance: <b>' + ft(S.bal) + ' ' + esc(S.symbol) + '</b> on ' + cname(hubChain) + '.' : '') + '</p>'
       + (owed.length ? '<p class="small">An NFT delivery to you failed and is waiting: ' + owed.map(([k, n]) => n + ' on ' + cname(k) + ' <button class="bbtn sm" data-xclaim="' + esc(k) + '">Claim</button>').join(' ') + '</p>' : '')
@@ -273,7 +287,16 @@ function pickedOf(r: FRow): { ids: bigint[]; amounts: bigint[]; units: number; e
   return { ids, amounts, units: amounts.reduce((a, b) => a + Number(b), 0), err: '' };
 }
 
+const GW = 'https://gateway.pinata.cloud/ipfs/';
+const pinReady = () => !!THIRDWEB_CLIENT_ID;
 export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | undefined, col: { name?: string; supply?: number } = {}) {
+  function imgPreviewSrc(file: File | null, preview: string, url: string) {
+    if (file && preview) return preview;
+    const u = url.trim(); if (!u) return '';
+    const p = ipfsPath(u); if (p) return GW + p;
+    return /^https:\/\/\S+$/i.test(u) ? u : '';
+  }
+
   const f = xFactory() as Hex;
   const ds = (deps || []).filter(d => d?.address && X_EIDS[d.chain] && chains[d.chain])
     .sort((a, b) => ORDER.indexOf(a.chain) - ORDER.indexOf(b.chain));
@@ -286,6 +309,7 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
       owned: null, picked: new Map<number, number>(), manual: '' } as FRow)),
     home: (ds.find(d => d.chain === 'base') || ds[0]).chain,
     supply: col.supply ? String(col.supply) : '', name: col.name ? col.name + ' Token' : '', symbol: '',
+    imgFile: null as File | null, imgPreview: '', imgUrl: '', imgPinned: '', uriDone: '',
     steps: [] as Step[], dsteps: [] as DStep[], busy: false, msg: '', loaded: false, ownedLoaded: false, ownedFor: '',
   };
   const nm = (k: string) => esc(chains[k]?.name || k);
@@ -355,6 +379,24 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
   };
   const feeOf = (k: string) => S.rows.find(r => r.chain === k)?.fee ?? null;
 
+  /** Token metadata JSON (same shape as the single-chain escrow): image pinned to IPFS, JSON pinned to IPFS, stored as the token's contractURI. */
+  const buildURI = async (): Promise<string> => {
+    if (S.uriDone) return S.uriDone;
+    let image = S.imgUrl.trim();
+    if (!S.imgFile && image && !/^(ipfs:\/\/\S+|https:\/\/\S+)$/i.test(image)) throw new Error('Token image must be an ipfs:// or https:// URL.');
+    if (S.imgFile) {
+      if (!pinReady()) throw new Error('Image upload is not available on this site; paste an image URL (ipfs:// or https://).');
+      if (!S.imgPinned) { st_msg('Uploading the token image to IPFS…'); S.imgPinned = await (await import('./lpmedia')).pinImage(S.imgFile); }
+      image = S.imgPinned;
+    }
+    if (!image) return '';
+    const obj = { name: S.name.trim(), symbol: S.symbol.trim(), description: '', image, external_link: '', socials: { x: '', telegram: '', website: '' } };
+    if (pinReady()) { st_msg('Pinning token info to IPFS…'); S.uriDone = await (await import('./lpmedia')).pinJson('token.json', obj); }
+    else S.uriDone = 'data:application/json;base64,' + btoa(unescape(encodeURIComponent(JSON.stringify(obj))));
+    return S.uriDone;
+  };
+  const st_msg = (m: string) => { S.msg = esc(m); draw(); };
+
   const runSetup = async () => {
     if (S.busy) return;
     if (!wallet.address) { S.msg = '<span class="err">Connect your wallet first.</span>'; draw(); return; }
@@ -373,8 +415,9 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
       try {
         const fee = await readClient(st.chain).readContract({ address: f, abi: XF, functionName: 'creationFee' }) as bigint;
         if (st.kind === 'hub') {
+          const uri = await buildURI();
           const local = S.rows.find(x => x.chain === S.home);
-          const h = await send(st.chain, { address: f, abi: XF, functionName: 'createHub', args: [{ key, nftSupply: BigInt(S.supply.trim()), fallbackRoyalty: me(), name: S.name.trim(), symbol: S.symbol.trim(), contractURI: '', localCollection: (local && local.admin ? local.collection : ZERO) as Hex }], value: fee });
+          const h = await send(st.chain, { address: f, abi: XF, functionName: 'createHub', args: [{ key, nftSupply: BigInt(S.supply.trim()), fallbackRoyalty: me(), name: S.name.trim(), symbol: S.symbol.trim(), contractURI: uri, localCollection: (local && local.admin ? local.collection : ZERO) as Hex }], value: fee });
           st.tx = h;
         } else {
           if (!S.hubChain) await load();
@@ -479,6 +522,15 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
     slot.innerHTML = h + (S.msg ? '<p class="small">' + S.msg + '</p>' : '');
   };
 
+  const imgFieldHtml = () => {
+    const prev = imgPreviewSrc(S.imgFile, S.imgPreview, S.imgUrl);
+    return '<div class="small" style="margin:6px 0"><span>Token image <i class="mut">(optional)</i></span><div style="display:flex;gap:10px;align-items:center;margin-top:4px">'
+      + (prev ? '<img src="' + esc(prev) + '" alt="" width="56" height="56" style="object-fit:cover;border-radius:8px">' : '<i class="bph" style="display:inline-block;width:56px;height:56px;border-radius:8px;background:#222"></i>')
+      + '<div style="flex:1">' + (pinReady() ? '<label class="small swfile"><input type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" data-xfimg></label>' : '')
+      + '<label class="small"><span>' + (pinReady() ? 'or image URL' : 'Image URL') + ' <i class="mut">(ipfs:// or https://)</i></span><input data-xf="imgUrl" placeholder="ipfs://… or https://…" value="' + esc(S.imgFile ? '' : S.imgUrl) + '"' + (S.imgFile ? ' disabled' : '') + '></label>'
+      + (S.imgFile ? '<button class="bbtn sm" data-xf4="imgclear"' + (S.busy ? ' disabled' : '') + '>Remove image</button>' : '') + '</div></div></div>';
+  };
+
   const setupFormHtml = (who: string | null | undefined) => {
     const steps = planSteps();
     const pay = steps.filter(s => s.st !== 'skipped');
@@ -489,6 +541,7 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
     if (!who) return h + '<p class="small">Connect the wallet that is admin of this collection.</p>';
     h += '<label class="small"><span>Token name</span><input data-xf="name" value="' + esc(S.name) + '"></label>'
       + '<label class="small"><span>Symbol</span><input data-xf="symbol" placeholder="FOOTS" value="' + esc(S.symbol) + '"></label>'
+      + imgFieldHtml()
       + '<label class="small"><span>Home chain (token + pool)</span><select data-xf="home">' + Object.keys(X_EIDS).filter(k => chains[k]).map(k => '<option value="' + k + '"' + (k === S.home ? ' selected' : '') + '>' + nm(k) + '</option>').join('') + '</select></label>'
       + '<label class="small"><span>Total NFTs across all chains</span><input data-xf="supply" inputmode="numeric" value="' + esc(S.supply) + '"></label>';
     h += '<p class="small"><b>Creation fee:</b> ' + (pay.length ? pay.map(s => nm(s.chain) + ' ' + nat(s.chain, feeOf(s.chain))).join(' · ') + ' <span class="mut">(about $4 per chain, paid on that chain)</span>' : 'nothing to create') + '</p>';
@@ -530,22 +583,30 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
   };
 
   // ---------------------------------------------------------------- events
-  let qT: any;
+  let qT: any, imgT: any;
   const requote = () => { clearTimeout(qT); qT = setTimeout(() => { if (!S.dsteps.some(d => d.st === 'failed')) S.dsteps = []; quoteDeposits(); }, 400); };
   slot.addEventListener('input', (e) => {
     const t = e.target as HTMLInputElement; if (!t?.dataset) return;
+    if (t.dataset.xf === 'imgUrl') { S.imgUrl = t.value; S.uriDone = ''; clearTimeout(imgT); imgT = setTimeout(draw, 700); return; }
     if (t.dataset.xf && t.dataset.xf !== 'home') { (S as any)[t.dataset.xf] = t.value; return; }
     if (t.dataset.xfman) { const r = S.rows.find(x => x.chain === t.dataset.xfman); if (r) { r.manual = t.value; requote(); } }
   });
   slot.addEventListener('change', (e) => {
     const t = e.target as HTMLInputElement; if (!t?.dataset) return;
     if (t.dataset.xf === 'home') { S.home = t.value; S.steps = []; draw(); return; }
+    if ('xfimg' in t.dataset) {
+      const fl = t.files && t.files[0];
+      if (fl && (!/^image\//.test(fl.type) || fl.size > 20 * 1048576)) { S.msg = '<span class="err">Token image must be an image of at most 20 MB.</span>'; draw(); return; }
+      if (S.imgPreview) URL.revokeObjectURL(S.imgPreview);
+      S.imgFile = fl || null; S.imgPreview = fl ? URL.createObjectURL(fl) : ''; S.imgPinned = ''; S.uriDone = ''; S.msg = ''; draw(); return;
+    }
     const pc = t.dataset.xfpick, ac = t.dataset.xfall;
     if (pc) { const r = S.rows.find(x => x.chain === pc); if (r) { const id = Number(t.value); if (t.checked) r.picked.set(id, r.owned?.get(id) || 1); else r.picked.delete(id); draw(); requote(); } }
     if (ac) { const r = S.rows.find(x => x.chain === ac); if (r?.owned) { if (t.checked) for (const [id, b] of r.owned) r.picked.set(id, b); else r.picked.clear(); draw(); requote(); } }
   });
   slot.addEventListener('click', (e) => {
     const t = (e.target as HTMLElement)?.closest?.('[data-xf4]') as HTMLElement | null; if (!t) return;
+    if (t.dataset.xf4 === 'imgclear') { if (S.imgPreview) URL.revokeObjectURL(S.imgPreview); S.imgFile = null; S.imgPreview = ''; S.imgPinned = ''; S.uriDone = ''; draw(); return; }
     if (t.dataset.xf4 === 'setup') runSetup();
     if (t.dataset.xf4 === 'deposit') runDeposits();
   });
