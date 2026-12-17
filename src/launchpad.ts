@@ -4,6 +4,7 @@
 import { btcConfigured } from './btcbridgeflag';
 import CFG from '../config/collections.json';
 import { shareBtnsFor } from './share';
+import { imageSrc, ipfsPath } from './datauri';
 import { checkApi, onWallet, wallet, openConnect, apiFeatures, API } from './wallet';
 import { navHtml, bindNav, esc, usdRates, type UsdRates } from './shell';
 import { gasPrice } from './txgas';
@@ -769,7 +770,35 @@ async function loadOnchain() {
   }));
   if (changed) render();
 }
-async function refreshRemote() { if (!apiFeatures.includes('launchpad')) return; try { const j = await fetch(API + '/launchpad/drops').then(r => r.json()); remote = (j.drops || []).map(fromApi); render(); } catch {} }
+// Drops submitted without a logo (and not one of the built-in collections) fell back to the MultiSea icon. Instead, show one
+// NFT artwork from the drop's metadata: token #1 (then #0) at baseURI + N[.json], image read from the metadata JSON.
+const ART_GW = ['https://gateway.pinata.cloud/ipfs/', 'https://ipfs.filebase.io/ipfs/'];
+const artCache = new Map<string, Promise<string>>();
+async function fetchAny(urls: string[]): Promise<Response | null> { for (const u of urls) { try { const r = await fetch(u); if (r.ok) return r; } catch {} } return null; }
+function firstNftArt(baseURI: string): Promise<string> {
+  const base = String(baseURI || '').trim(); if (!base) return Promise.resolve('');
+  let p = artCache.get(base);
+  if (!p) { p = (async () => {
+    const ip = ipfsPath(base); const root = base.replace(/\/?$/, '/');
+    for (const id of ['1', '0']) for (const ext of ['.json', '']) {
+      const uri = root + id + ext;
+      const r = await fetchAny(ip ? ART_GW.map(g => g + ip.replace(/\/?$/, '/') + id + ext) : /^https:\/\//.test(uri) ? [uri] : []);
+      if (!r) continue;
+      const ct = r.headers.get('content-type') || '';
+      if (ct.startsWith('image/')) return imageSrc(uri, API) || uri;
+      try { const j = await r.json(); const img = typeof j?.image === 'string' ? j.image : typeof j?.image_url === 'string' ? j.image_url : ''; const src = imageSrc(img, API); if (src) return src; } catch {}
+    }
+    return '';
+  })(); artCache.set(base, p); }
+  return p;
+}
+const needsArt = (d: Drop) => !!d.remote && !d.raw?.logo && !CFG.collections.some(c => c.slug === d.slug) && !!d.raw?.baseURI;
+async function fillArt(drops: Drop[]) {
+  const todo = drops.filter(needsArt); if (!todo.length) return;
+  await Promise.all(todo.map(async d => { const src = await firstNftArt(d.raw.baseURI); if (src) { d.img = src; if (!d.art.length) d.art = [src]; } }));
+  render();
+}
+async function refreshRemote() { if (!apiFeatures.includes('launchpad')) return; try { const j = await fetch(API + '/launchpad/drops').then(r => r.json()); remote = (j.drops || []).map(fromApi); render(); fillArt(remote).catch(() => {}); } catch {} }
 if (path === '/launchpad/create') import('./launchcreate');
 else {
   bindNav(); render(); setInterval(tick, 1000); onWallet(render); onSolanaFlag(render); checkApi().then(refreshRemote).then(loadMine).then(render).then(loadOnchain); setInterval(() => { if (!document.hidden) loadOnchain().catch(() => {}); }, 20000); onWallet(() => loadMine().then(render));
