@@ -8,5 +8,5 @@
     "robinhood": "0x9898e799C86F949C526A0d37eDD6764BcB186162"
   },
   "_xchain_comment": "Cross-chain swap escrow (XSwapFactory, nft-swap-escrow/src/xchain). UNAUDITED. One CREATE2 address on all 5 chains; leave empty to keep the cross-chain Founder section and Token tab panel hidden. Deploy page: bridge.bigfoot404.biz/xswap-factory-deploy.html (expected 0xC41E728A7Fb48E6c553D6D9830A6e1992B00A3c0).",
-  "xchainFactory": ""
+  "xchainFactory": "0xC41E728A7Fb48E6c553D6D9830A6e1992B00A3c0"
 }
