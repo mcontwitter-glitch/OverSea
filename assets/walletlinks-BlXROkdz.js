@@ -1,1 +1,0 @@
-export{R as profileWallets}from"./wallet-BrqWwdS2.js";
