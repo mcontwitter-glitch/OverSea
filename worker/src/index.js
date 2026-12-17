@@ -38,6 +38,7 @@ import { makeSolMirrorMeta } from './solmirrormeta.js';
 import { handleOnchainUri } from './onchainuri.js';
 import { edgeTtl, edgeStaleMax, edgeCacheKey, floodBlock } from './flood.js';
 import { rpcRace } from './rpcrace.js';
+import { checkDropOnChain } from './isdrop.js';
 import { verifySmartMessage } from './smartverify.js';
 import { makeOwners } from './owners.js';
 import { makeAgent8004 } from './agent8004.js';
@@ -429,19 +430,13 @@ async function rpcBalance(chainKey, addr) {
 
 let _native; const native = () => (_native ??= makeNative({ CFG, chains, lc, bad, ADDR, HASH, getCollection, feeWallet, cached, hooks: { onSale: (env, s) => growth().recordSale(env, s), onList: (env, a, k) => growth().questEvent(env, a, k, 'list') } }));
 let _offers; const offers = () => (_offers ??= makeOffers({ CFG, chains, bad, HASH, getCollection, feeWallet, cached, royaltyFor: (env, slug, chain) => native().royaltyFor(env, slug, chain), hooks: { onSale: (env, s) => growth().recordSale(env, s) } }));
-// Launchpad: factory isDrop() check runs on the chain's public RPC; approvals need the LAUNCHPAD_APPROVER_KEY secret.
-const isDropOnChain = async (k, factory, drop) => { const c = chains[k]; if (!c) return false; const pc = createPublicClient({ transport: http(c.rpc) });
-  const abi = (name) => [{ type: 'function', name, stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'bool' }] }];
-  if (await pc.readContract({ address: factory, abi: abi('isDrop'), functionName: 'isDrop', args: [drop] }).catch(() => false)) return true;
-  return pc.readContract({ address: factory, abi: abi('isPacks'), functionName: 'isPacks', args: [drop] }).catch(() => false); };
+// Launchpad: factory isDrop() check runs on the chain's RPC list (tri-state: true | false | 'error' when every RPC failed).
+const isDropOnChain = (k, factory, drop) => checkDropOnChain(chains[k], factory, drop);
 let _launchpad; let _launchpadT;
 let _aa; const autoApprove = () => (_aa ??= makeAutoApprove({ lc, staticNames: CFG.collections.map(c => c.name) }));
 // Staging Worker (multisea-api-staging): LP_NETWORK = 'testnet' swaps in the testnet factories / escrows / chains.
 const TCH = Object.fromEntries(Object.entries(LPT0.chains).map(([k, c]) => [k, { chainId: c.chainId, rpc: c.rpc, name: c.name, native: c.native, explorer: c.explorer }]));
-const isDropOnTestnet = async (k, factory, drop) => { const c = TCH[k]; if (!c) return false; const pc = createPublicClient({ transport: http(c.rpc) });
-  const abi = (name) => [{ type: 'function', name, stateMutability: 'view', inputs: [{ type: 'address' }], outputs: [{ type: 'bool' }] }];
-  if (await pc.readContract({ address: factory, abi: abi('isDrop'), functionName: 'isDrop', args: [drop] }).catch(() => false)) return true;
-  return pc.readContract({ address: factory, abi: abi('isPacks'), functionName: 'isPacks', args: [drop] }).catch(() => false); };
+const isDropOnTestnet = (k, factory, drop) => checkDropOnChain(TCH[k], factory, drop);
 const launchpad = env => env?.LP_NETWORK === 'testnet'
   ? (_launchpadT ??= makeLaunchpad({ LP: { ...LP, ...LPT0.worker, approver: LPT0.worker.approver ?? LPT0.approver ?? null, platformFeeBps: LPT0.platformFeeBps }, chains: TCH, lc, bad, ADDR, admins, requireSession, isDropOnChain: isDropOnTestnet, resnapAuto }))
   : (_launchpad ??= makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSession, isDropOnChain, verifySolana: programId => verifySolanaSetup({ programId, LP, chains }), onDeployed: (env, d, chain, addr) => bridgeAuto().enqueue(env, d, chain, addr), resnapAuto, autoApprove: autoApprove() }));

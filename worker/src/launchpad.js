@@ -557,7 +557,10 @@ export function makeLaunchpad({ LP, chains, lc, bad, ADDR, admins, requireSessio
         }
         if (!d.chains.includes(chain) || !ADDR.test(address)) bad('bad chain/address');
         const fac = d.nftType === 'erc463n7' ? (AG.enabled && AG.factories?.[chain]) : d.nftType === 'packs' ? (LP.packDrops?.factories?.[chain]) : (d.metadataHost === 'onchain' || d.onchainArt) ? LP.onchainDrops?.factories?.[chain] : LP.factories[chain];
-        if (!fac || !(await isDropOnChain(chain, fac, address))) bad('address is not a MultiSea launchpad drop on ' + chain);
+        if (!fac) bad('address is not a MultiSea launchpad drop on ' + chain);
+        const isDrop = await isDropOnChain(chain, fac, address);
+        if (isDrop === 'error') bad('could not verify drop on ' + chain + ' right now (RPC error) — tap again to retry', 503);
+        if (!isDrop) bad('address is not a MultiSea launchpad drop on ' + chain);
         const deployments = [...(d.deployments || []).filter(x => x.chain !== chain), { chain, address, ...(b.cards && ADDR.test(lc(b.cards)) ? { cards: lc(b.cards) } : {}) }];
         const live = { ...d, deployments, status: 'live' }; await K.put('ldrop:' + d.slug, JSON.stringify(live));
         if (d.metadataHost === 'onchain' || d.onchainArt) {
