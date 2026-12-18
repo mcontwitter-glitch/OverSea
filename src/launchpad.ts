@@ -8,7 +8,8 @@ import { imageSrc, ipfsPath } from './datauri';
 import { checkApi, onWallet, wallet, openConnect, apiFeatures, API } from './wallet';
 import { navHtml, bindNav, esc, usdRates, type UsdRates } from './shell';
 import { gasPrice } from './txgas';
-import { LP_LIVE, factoryOn, factoryForDrop } from './lpchain';
+import { formatEther } from 'viem';
+import { LP_LIVE, factoryOn, factoryForDrop, hubEscrowV2, escrowOn, walletMintLimitState, readHubRefund, claimHubRefund, type WalletLimitState } from './lpchain';
 import { readProgress, writeBatch, finalizeOn, planBatches, mimeOf, fmtBytes, attrsJson, type ArtRow, ONCHAIN_ACCEPT, ONCHAIN_MAX } from './onchainart';
 import { SOLANA_ON, SOL_SOON, solSoonChip, onSolanaFlag } from './solflag';
 import { getSession, savedSession, signIn } from './auth';
@@ -139,6 +140,80 @@ function qtyHint(d: Drop, k: string) {
   if (qty >= 3) return `<div class="ldhint">💡 Saving: ≈ $${per(qty).toFixed(2)}/NFT cross-chain at ${qty} vs $${per(1).toFixed(2)} at 1. Base is cheapest at ≈ $${base.toFixed(2)}.</div>`;
   return `<div class="ldhint">💡 Buy 3+ to save: cross-chain cost ≈ $${per(3).toFixed(2)}/NFT at 3 vs $${per(1).toFixed(2)} at 1 (one confirm covers the whole mint). Base is cheapest at ≈ $${base.toFixed(2)}.</div>`;
 }
+
+const limCache: Record<string, WalletLimitState | 'loading' | 'err'> = {};
+const refCache: Record<string, { wei: bigint; escrow: string } | 'loading' | 'err'> = {};
+let refBusy = false; let refMsg = ''; let refLastAddr = '';
+
+function limKeyFor(d: Drop, ai: number, addr: string, cChain: string) {
+  return `${d.slug}:${ai}:${addr.toLowerCase()}:${isMulti(d) ? 'omni' : cChain}`;
+}
+
+function getWalletLimitAndRefund(d: Drop, ai: number, cChain: string) {
+  const R = d as any;
+  const addr = wallet.address;
+  const low = (addr || '').toLowerCase();
+  if (low !== refLastAddr) { refLastAddr = low; refMsg = ''; }
+  if (!addr || !R.remote || !LP_LIVE || !R.addresses) return { lim: null as WalletLimitState | 'loading' | 'err' | null, ref: null as { wei: bigint; escrow: string } | 'loading' | 'err' | null };
+
+  const p = d.phases[ai];
+  let lim: WalletLimitState | 'loading' | 'err' | null = null;
+  if (ai >= 0 && p && (p.maxPerWallet > 0 || isMulti(d))) {
+    const lk = limKeyFor(d, ai, addr, cChain);
+    lim = limCache[lk] ?? null;
+    if (lim === null) {
+      limCache[lk] = 'loading';
+      lim = 'loading';
+      walletMintLimitState(isMulti(d), R.addresses, ai, addr as `0x${string}`, cChain)
+        .then(v => { limCache[lk] = v; })
+        .catch(() => { limCache[lk] = 'err'; })
+        .finally(render);
+    }
+  }
+
+  let ref: { wei: bigint; escrow: string } | 'loading' | 'err' | null = null;
+  if (isMulti(d)) {
+    const escrow = (lim && lim !== 'loading' && lim !== 'err' && lim.hubEscrow) || hubEscrowV2() || escrowOn(HUB);
+    if (escrow) {
+      const rk = `${escrow.toLowerCase()}:${low}`;
+      ref = refCache[rk] ?? null;
+      if (ref === null) {
+        refCache[rk] = 'loading';
+        ref = 'loading';
+        readHubRefund(escrow, addr as `0x${string}`)
+          .then(wei => { refCache[rk] = { wei, escrow }; })
+          .catch(() => { refCache[rk] = 'err'; })
+          .finally(render);
+      }
+    }
+  }
+  return { lim, ref };
+}
+
+function fmtEth6(wei: bigint): { disp: string; full: string } {
+  const full = formatEther(wei);
+  const n = Number(full);
+  const disp = isFinite(n) && n > 0 ? (+n.toFixed(6)).toString() : full;
+  return { disp, full };
+}
+
+function refundBox(ref: { wei: bigint; escrow: string } | 'loading' | 'err' | null) {
+  if (!wallet.address) return '';
+  if (ref && ref !== 'loading' && ref !== 'err' && ref.wei > 0n) {
+    const { disp, full } = fmtEth6(ref.wei);
+    return `<div class="fcard ldrefund" data-refund-banner>
+     <div class="ldrefh"><b>Unclaimed Base refund</b><span class="ldrefamt" title="${esc(full)} ETH">${esc(disp)} ETH</span></div>
+     <p class="mut small"><b>${esc(disp)} ETH</b> unclaimed bridge fee refund on Base from an earlier spoke mint. Claiming sends it directly to your wallet on Base.</p>
+     <button type="button" class="bbtn sm" data-act="claimrefund" data-escrow="${esc(ref.escrow)}" ${refBusy ? 'disabled' : ''}>${refBusy ? '<span class="spin"></span> Claiming on Base…' : 'Claim Refund'}</button>
+     ${refMsg ? `<p class="small" style="margin-top:8px">${refMsg}</p>` : ''}
+    </div>`;
+  }
+  if (refMsg) {
+    return `<div class="fcard ldrefund done" data-refund-banner><p class="small">${refMsg}</p></div>`;
+  }
+  return '';
+}
+
 function mintBox(d: Drop) {
   const R = d as any; // OmniDrop: the creator's saved sign-in keeps the deploy card while another EVM wallet is connected to pay the gas.
   const isCreator = (!!getSession() || (isMulti(d) && !!creatorSess())) && mine.has(d.slug);
@@ -149,25 +224,46 @@ function mintBox(d: Drop) {
    <p class="mut small">This drop is approved. Minting opens once its contract is deployed and verified on-chain.</p>
    <button class="bbtn" disabled>Minting opens soon</button></div>`) + artBox(d) + holderRefreshBox(d);
   const st = dropState(d); const ai = activePhase(d); const p = d.phases[ai]; const c = d.chains.find(x => x.chain === chainSel) || d.chains[0];
-  const left = isMulti(d) ? Math.max(0, d.maxSupply - minted(d)) : Math.max(0, c.supply - c.minted); const max = Math.max(1, Math.min(p?.maxPerWallet || MAX_PER_TX, left, MAX_PER_TX));
-  if (qty > max) qty = max;
-  const al = p?.kind === 'allowlist'; const eligible = !al || (!!wallet.address && (R.remote ? true : !!p.allowlist?.includes(wallet.address.toLowerCase())));
+  const left = isMulti(d) ? Math.max(0, d.maxSupply - minted(d)) : Math.max(0, c.supply - c.minted);
   const real = R.remote && LP_LIVE && !!R.addresses?.[c.chain];
-  if (isPackDrop(d)) return dep + packMintBox(d, c.chain, ai, qty, !!realBusy) + `<p class="mut small" style="margin-top:10px"><a href="/my-packs">Open packs you’ve minted →</a></p>` + artBox(d) + holderRefreshBox(d);
+  const { lim, ref } = getWalletLimitAndRefund(d, ai, c.chain);
+  const limData = lim && lim !== 'loading' && lim !== 'err' ? lim : null;
+  const maxPer = p?.maxPerWallet || 0;
+  const usedByWallet = limData ? limData.minted + limData.pending : 0;
+  const walletRem = maxPer > 0 && limData ? Math.max(0, maxPer - usedByWallet) : null;
+  const limitReached = real && !!wallet.address && walletRem === 0;
+  const max = limitReached ? 0 : Math.max(1, Math.min(walletRem ?? (maxPer || MAX_PER_TX), left, MAX_PER_TX));
+  if (!limitReached && qty > max) qty = max;
+  const al = p?.kind === 'allowlist'; const eligible = !al || (!!wallet.address && (R.remote ? true : !!p.allowlist?.includes(wallet.address.toLowerCase())));
+  const limNote = real && wallet.address && maxPer > 0
+    ? (lim === 'loading'
+      ? '<div class="ldlim mut small">Checking wallet mint limit across chains…</div>'
+      : limData
+        ? (limitReached
+          ? (limData.minted >= maxPer
+            ? `<div class="ldlim full" data-limit-notice>Wallet limit reached (${limData.minted}/${maxPer} minted${isMulti(d) ? ' across all chains' : ''}).</div>`
+            : `<div class="ldlim full" data-limit-notice>Pending mint already fills your ${maxPer}-per-wallet limit (${limData.minted} minted + ${limData.pending} pending${limData.pendingChains.length ? ' on ' + limData.pendingChains.map(cn).join(', ') : ''}).</div>`)
+          : `<div class="ldlim" data-limit-notice>Wallet allowance: <b>${walletRem}</b> of ${maxPer} remaining${usedByWallet > 0 ? ` <span class="mut">(${limData.minted} minted${limData.pending ? `, ${limData.pending} pending` : ''})</span>` : ''}</div>`)
+        : '')
+    : '';
+  const refBanner = refundBox(ref);
+  if (isPackDrop(d)) return refBanner + dep + packMintBox(d, c.chain, ai, qty, !!realBusy) + `<p class="mut small" style="margin-top:10px"><a href="/my-packs">Open packs you’ve minted →</a></p>` + artBox(d) + holderRefreshBox(d);
   if (isOnchainDrop(d) && R.addresses) loadArtProg(d);
   const artReady = !isOnchainDrop(d) || !R.addresses?.[c.chain] || !!artProg[artKey(c.chain, R.addresses[c.chain])]?.finalized;
   const btn = st !== 'live' ? `<button class="bbtn" disabled>${st === 'upcoming' ? 'Not started' : 'Minting ended'}</button>`
     : isOnchainDrop(d) && !artReady ? `<button class="bbtn" disabled>On-chain art not finalized yet</button>`
     : !eligible ? `<button class="bbtn" disabled>${wallet.address ? 'Not on this allowlist' : 'Connect to check allowlist'}</button>`
     : left <= 0 ? `<button class="bbtn" disabled>Sold out</button>`
+    : limitReached ? `<button class="bbtn ldmint" disabled>${limData!.minted >= maxPer ? `Wallet limit reached (${limData!.minted}/${maxPer} minted)` : `Pending mint fills ${maxPer}-per-wallet limit`}</button>`
     : isMulti(d) && pend && !pend.done ? `<button class="bbtn" disabled><span class="spin"></span> Minting… confirming across chains</button>`
     : R.remote && LP_LIVE && !real ? `<button class="bbtn" disabled>Not deployed on ${esc(chains[c.chain].name)} yet</button>`
     : real ? (wallet.address ? `<button class="bbtn ldmint" data-act="mint" ${realBusy ? 'disabled' : ''}>${realBusy ? '<span class="spin"></span> Minting…' : `Mint ${qty} on ${esc(chains[c.chain].name)}`}</button>` : '<button class="bbtn ldmint" data-act="connect">Connect wallet to mint</button>')
     : `<button class="bbtn ldmint" data-act="mint">Mint ${qty} on ${esc(chains[c.chain].name)} · demo (no transaction)</button>`;
-  return `<div class="fcard ldmintbox">
+  return `${refBanner}<div class="fcard ldmintbox">
    ${d.chains.length > 1 ? `<div class="gh">${isMulti(d) ? 'Mint on <span class="mut small">you pay on this chain · your NFT is Active here</span>' : 'Mint on'}</div><div class="ldchsel">${d.chains.map(x => `<button class="ldch ${x.chain === c.chain ? 'on' : ''}" data-ch="${x.chain}"><img class="cl" src="/logos/${x.chain}.svg" alt=""><span><b>${esc(chains[x.chain].name)}</b><em>${isMulti(d) ? (x.chain === HUB ? (isBatched(d) ? 'Instant · cheapest' : 'Instant · supply hub') : 'Confirms via Base') : `${(x.supply - x.minted).toLocaleString()} left`}</em></span></button>`).join('')}${solSoon(d) ? solSoonChip() : ''}</div>` : ''}
    ${isMulti(d) ? mcExplainer(d, c.chain) : ''}
-   ${st === 'live' ? `<div class="ldqty"><span class="gh">Quantity</span><div class="qpick"><button data-q="-1" ${qty <= 1 ? 'disabled' : ''} aria-label="Less">−</button><input data-qin type="number" min="1" max="${max}" value="${qty}" aria-label="Quantity"><button data-q="1" ${qty >= max ? 'disabled' : ''} aria-label="More">+</button></div><button class="pill" data-q="max">Max ${max}</button></div>
+   ${limNote}
+   ${st === 'live' ? `<div class="ldqty"><span class="gh">Quantity</span><div class="qpick"><button data-q="-1" ${limitReached || qty <= 1 ? 'disabled' : ''} aria-label="Less">−</button><input data-qin type="number" min="1" max="${Math.max(1, max)}" value="${qty}" ${limitReached ? 'disabled' : ''} aria-label="Quantity"><button data-q="1" ${limitReached || qty >= max ? 'disabled' : ''} aria-label="More">+</button></div><button class="pill" data-q="max" ${limitReached ? 'disabled' : ''}>Max ${max}</button></div>
    <div class="ldpay"><label class="${pay === 'direct' ? 'on' : ''}"><input type="radio" name="pay" value="direct" ${pay === 'direct' ? 'checked' : ''}><span><b>${esc(chains[c.chain].native)} on ${esc(chains[c.chain].name)}</b><em>Direct mint</em></span></label><label class="${pay === 'relay' ? 'on' : ''}"><input type="radio" name="pay" value="relay" ${pay === 'relay' ? 'checked' : ''}><span><b>Pay from another chain</b><em>Routed by Relay</em></span></label></div>
    ${qtyHint(d, c.chain)}${breakdown(d)}` : ''}
    ${btn}
@@ -537,6 +633,23 @@ app.addEventListener('click', e => {
     render();
   }
   if (el.dataset.act === 'connect') { openConnect(); return; }
+  if (el.dataset.act === 'claimrefund') {
+    if (!wallet.address) { openConnect(); return; }
+    const escAddr = (el.dataset.escrow || hubEscrowV2() || escrowOn(HUB)) as `0x${string}` | null;
+    if (!escAddr || refBusy) return;
+    const rk = `${escAddr.toLowerCase()}:${wallet.address.toLowerCase()}`;
+    const cached = refCache[rk];
+    const amtDisp = cached && cached !== 'loading' && cached !== 'err' ? fmtEth6(cached.wei).disp : '';
+    refBusy = true; refMsg = '<span class="spin"></span> Switching to Base &amp; claiming refund…'; render();
+    claimHubRefund(escAddr, wallet.address as `0x${string}`, h => { refMsg = `<span class="spin"></span> Claiming on Base: ${txLink(HUB, h)}`; render(); })
+      .then(hash => {
+        refMsg = `✓ Refunded ${amtDisp ? amtDisp + ' ETH ' : ''}on Base: ${txLink(HUB, hash)}`;
+        delete refCache[rk];
+      })
+      .catch(e => { refMsg = `<span class="err">${esc(e?.shortMessage || e?.message || e)}</span>`; })
+      .finally(() => { refBusy = false; render(); });
+    return;
+  }
   if (el.dataset.act?.startsWith('rev')) { const d = findDrop(slug); if (!d) return; const a = el.dataset.act;
     if (a === 'revcustom') { revCustom = true; render(); return; }
     if (a === 'revask') { revStep = 'confirm'; revMsg = ''; render(); return; }
@@ -665,6 +778,20 @@ app.addEventListener('click', e => {
         const why = await am.agentMintGate(k, (d as any).addresses[k]); if (why) throw new Error(why);
         return am.agentMint(k, (d as any).addresses[k], n, h => { realMsg = `<span class="spin"></span> Sent ${txLink(k, h)}…`; render(); }, ai, proof, unit); }
       const m = await import('./lpchain'); const addr = (d as any).addresses[k];
+      if (ph.maxPerWallet && Number(ph.maxPerWallet) > 0) {
+        const fresh = await m.walletMintLimitState(isMulti(d), (d as any).addresses, ai, wallet.address as `0x${string}`, k);
+        limCache[limKeyFor(d, ai, wallet.address!, k)] = fresh;
+        const used = fresh.minted + fresh.pending;
+        const rem = Math.max(0, Number(ph.maxPerWallet) - used);
+        if (rem <= 0) {
+          throw new Error(fresh.minted >= Number(ph.maxPerWallet)
+            ? `Wallet limit reached (${fresh.minted}/${ph.maxPerWallet} minted${isMulti(d) ? ' across all chains' : ''}).`
+            : `Pending mint already fills your ${ph.maxPerWallet}-per-wallet limit (${fresh.minted} minted + ${fresh.pending} pending).`);
+        }
+        if (n > rem) {
+          throw new Error(`Only ${rem} remaining for this wallet in this phase (${fresh.minted} minted${fresh.pending ? `, ${fresh.pending} pending` : ''}, max ${ph.maxPerWallet}). Lower the quantity.`);
+        }
+      }
       const go = () => m.mint(isMulti(d), k, addr, ai, n, proof, unit, h => { realMsg = `<span class="spin"></span> Sent ${txLink(k, h)}…`; render(); });
       try { return await go(); }
       catch (e: any) {
@@ -676,7 +803,7 @@ app.addEventListener('click', e => {
         if (!arrived) throw new Error('Mint not sent. Funds were not moved, or the move did not finish.');
         return go();
       } })()
-      .then(r => { realMsg = `✓ Minted ${n} on ${esc(chains[k].name)}: ${txLink(k, r.hash)}${isMulti(d) && k !== 'base' ? ' · the Base hub confirms your IDs in a few minutes' : ''}`; loadOnchain().catch(() => {}); })
+      .then(r => { realMsg = `✓ Minted ${n} on ${esc(chains[k].name)}: ${txLink(k, r.hash)}${isMulti(d) && k !== 'base' ? ' · the Base hub confirms your IDs in a few minutes' : ''}`; delete limCache[limKeyFor(d, ai, wallet.address!, k)]; loadOnchain().catch(() => {}); })
       .catch(e => { realMsg = `<span class="err">${esc(e?.shortMessage || e?.message || e)}</span>`; }).finally(() => { realBusy = false; render(); });
     return;
   }

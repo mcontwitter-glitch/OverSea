@@ -5,7 +5,7 @@
 import LPC from '../config/launchpad.json';
 import CFG from '../config/collections.json';
 import ABI from './lpabi.json';
-import { createWalletClient, custom, decodeEventLog, getContractAddress, formatUnits, parseAbi, type Address, type Abi } from 'viem';
+import { createWalletClient, custom, decodeEventLog, getContractAddress, formatUnits, pad, parseAbi, type Address, type Abi } from 'viem';
 import { wallet, ensureChain, readClient, vchain } from './wallet';
 import { api } from './auth';
 
@@ -202,4 +202,182 @@ async function deployPackOn(slug: string, k: string, a: any, onTx: (h: string) =
   if (!drop) throw new Error('no PackDropCreated event in the receipt');
   await api('/launchpad/deployed/' + slug, { auth: true, savedSession: true, body: { chain: k, address: drop, cards } });
   return drop;
+}
+
+
+export const hubEscrowV2 = (): Address | null => (LP.solana?.v2?.escrows?.[HUB] as Address) || null;
+
+const ESC_REFUND = parseAbi([
+  'function refundOf(address who) view returns (uint256)',
+  'function claimRefund(address who) external',
+]);
+const DROP_LIMIT_V2 = parseAbi([
+  'function mintedInPhase(uint256 phaseId, bytes32 who) view returns (uint256)',
+]);
+const DROP_LIMIT_V1 = parseAbi([
+  'function mintedInPhase(uint256 phaseId, address who) view returns (uint256)',
+]);
+const SPOKE_REQ = parseAbi([
+  'function nextRid() view returns (uint256)',
+  'function requests(uint256 rid) view returns (address to, address payer, uint32 qty, uint32 start, uint8 status, uint128 paid)',
+]);
+
+export type WalletLimitState = {
+  minted: number;
+  pending: number;
+  pendingChains: string[];
+  hubEscrow: Address | null;
+};
+
+/** Resolve which Base hub escrow (V1 or V2) a multichain drop uses. */
+export async function resolveHubEscrow(chainKey: string, dropAddr: Address): Promise<{ hubEscrow: Address | null; isV1: boolean }> {
+  const v1Local = String(escrowOn(chainKey) || '').toLowerCase();
+  const v1Hub = escrowOn(HUB);
+  const v2Hub = hubEscrowV2();
+  try {
+    const esc = (await readClient(chainKey).readContract({ address: dropAddr, abi: OMNI_ESC, functionName: 'escrow' })) as Address;
+    if (v1Local && esc.toLowerCase() === v1Local) return { hubEscrow: v1Hub, isV1: true };
+    return { hubEscrow: v2Hub || v1Hub, isV1: false };
+  } catch {
+    return { hubEscrow: v2Hub || v1Hub, isV1: false };
+  }
+}
+
+/** Read the connected wallet's minted count (from the Base hub for omnichain drops) + in-flight Pending spoke requests. */
+export async function walletMintLimitState(
+  multi: boolean,
+  addresses: Record<string, string>,
+  phaseId: number,
+  walletAddr: Address,
+  selectedChain: string,
+): Promise<WalletLimitState> {
+  if (!multi) {
+    const drop = addresses[selectedChain] as Address | undefined;
+    if (!drop) return { minted: 0, pending: 0, pendingChains: [], hubEscrow: null };
+    const m = (await readClient(selectedChain).readContract({
+      address: drop,
+      abi: DROP_LIMIT_V1,
+      functionName: 'mintedInPhase',
+      args: [BigInt(phaseId), walletAddr],
+    })) as bigint;
+    return { minted: Number(m), pending: 0, pendingChains: [], hubEscrow: null };
+  }
+
+  const hubDrop = addresses[HUB] as Address | undefined;
+  const probeChain = hubDrop ? HUB : selectedChain;
+  const probeDrop = (hubDrop || addresses[selectedChain]) as Address | undefined;
+  const { hubEscrow, isV1 } = probeDrop
+    ? await resolveHubEscrow(probeChain, probeDrop)
+    : { hubEscrow: hubEscrowV2() || escrowOn(HUB), isV1: false };
+
+  let minted = 0;
+  if (hubDrop) {
+    const pubHub = readClient(HUB);
+    if (isV1) {
+      const m = (await pubHub.readContract({
+        address: hubDrop,
+        abi: DROP_LIMIT_V1,
+        functionName: 'mintedInPhase',
+        args: [BigInt(phaseId), walletAddr],
+      })) as bigint;
+      minted = Number(m);
+    } else {
+      try {
+        const m = (await pubHub.readContract({
+          address: hubDrop,
+          abi: DROP_LIMIT_V2,
+          functionName: 'mintedInPhase',
+          args: [BigInt(phaseId), pad(walletAddr, { size: 32 })],
+        })) as bigint;
+        minted = Number(m);
+      } catch {
+        const m = (await pubHub.readContract({
+          address: hubDrop,
+          abi: DROP_LIMIT_V1,
+          functionName: 'mintedInPhase',
+          args: [BigInt(phaseId), walletAddr],
+        })) as bigint;
+        minted = Number(m);
+      }
+    }
+  }
+
+  // Scan recent spoke requests (up to last 50 per deployed spoke chain) for Pending (status === 1) requests belonging to walletAddr.
+  const spokes = Object.entries(addresses).filter(([k, a]) => k !== HUB && !!a) as [string, Address][];
+  let pending = 0;
+  const pendingChains: string[] = [];
+  const whoLow = walletAddr.toLowerCase();
+
+  await Promise.all(spokes.map(async ([k, dropAddr]) => {
+    try {
+      const pub = readClient(k);
+      const next = (await pub.readContract({ address: dropAddr, abi: SPOKE_REQ, functionName: 'nextRid' })) as bigint;
+      if (next <= 0n) return;
+      const start = next > 50n ? next - 49n : 1n;
+      const rids: bigint[] = [];
+      for (let r = next; r >= start; r--) rids.push(r);
+      let spokePending = 0;
+      for (let i = 0; i < rids.length; i += 10) {
+        const batch = rids.slice(i, i + 10);
+        const res = await Promise.all(batch.map(rid =>
+          pub.readContract({ address: dropAddr, abi: SPOKE_REQ, functionName: 'requests', args: [rid] }).catch(() => null)
+        ));
+        for (const row of res) {
+          if (!row) continue;
+          const [to, , reqQty, , status] = row as [Address, Address, number, number, number, bigint];
+          if (Number(status) === 1 && String(to).toLowerCase() === whoLow) {
+            spokePending += Number(reqQty);
+          }
+        }
+      }
+      if (spokePending > 0) {
+        pending += spokePending;
+        pendingChains.push(k);
+      }
+    } catch {}
+  }));
+
+  return { minted, pending, pendingChains, hubEscrow };
+}
+
+/** Read unclaimed Base hub escrow refund balance (in wei) for a wallet. */
+export async function readHubRefund(escrowAddr: Address, walletAddr: Address): Promise<bigint> {
+  return (await readClient(HUB).readContract({
+    address: escrowAddr,
+    abi: ESC_REFUND,
+    functionName: 'refundOf',
+    args: [walletAddr],
+  })) as bigint;
+}
+
+/** Claim unclaimed Base hub escrow refund for the connected wallet (switches to Base if needed). */
+export async function claimHubRefund(escrowAddr: Address, walletAddr: Address, onTx?: (h: `0x${string}`) => void): Promise<`0x${string}`> {
+  const pub = readClient(HUB);
+  const bal = await readHubRefund(escrowAddr, walletAddr);
+  if (bal <= 0n) throw new Error('No unclaimed refund remaining on Base.');
+  const w = await walletOn(HUB);
+  const sim = await pub.simulateContract({
+    address: escrowAddr,
+    abi: ESC_REFUND,
+    functionName: 'claimRefund',
+    args: [walletAddr],
+    account: walletAddr,
+  });
+  const est = await pub.estimateContractGas({
+    address: escrowAddr,
+    abi: ESC_REFUND,
+    functionName: 'claimRefund',
+    args: [walletAddr],
+    account: walletAddr,
+  });
+  const hash = await w.writeContract({
+    ...sim.request,
+    gas: (est * 125n) / 100n,
+    chain: vchain(HUB),
+    account: walletAddr,
+  });
+  onTx?.(hash);
+  const r = await pub.waitForTransactionReceipt({ hash });
+  if (r.status !== 'success') throw new Error('Refund claim transaction reverted.');
+  return hash;
 }

@@ -901,3 +901,14 @@ body.embedbody #app{min-height:100vh}
 .fnd label.ldtog{display:flex;flex-direction:row;gap:10px;align-items:flex-start;background:#141414;border:1px solid #262626;border-radius:12px;padding:10px 12px;margin:0 0 6px;cursor:pointer}
 h1 .tbatag{vertical-align:middle;margin-left:8px;font-size:11px}
 .phhelp{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-2px 0 8px;padding:8px 12px;border:1px dashed #ab9ff266;border-radius:12px}.phhelp[hidden]{display:none}.phhelp .bbtn{width:auto;margin:0;padding:6px 12px}.phhelp .phcopied[hidden]{display:none}
+
+/* Launchpad: wallet-limit notice & Base bridge fee refund banner */
+.ldlim{margin:6px 0 8px;padding:8px 10px;border-radius:10px;font-size:13px;line-height:1.4;background:#0a131c;border:1px solid #1e364c;color:#c9e2f8}
+.ldlim.full{background:#24120c;border-color:#7c3a1d;color:#ffd0b0}
+.ldrefund{margin:0 0 12px;border:1px solid #b4530966;background:linear-gradient(180deg,#1a1409,#120f08);box-shadow:0 0 0 1px #f59e0b1f}
+.ldrefund.done{border-color:#0f6b43;background:#06321f;color:#7ef0b5}
+.ldrefh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+.ldrefh b{font-size:14px;color:#fde68a}
+.ldrefamt{font-family:var(--mono,monospace);font-size:13px;font-weight:700;padding:2px 8px;border-radius:999px;background:#f59e0b22;border:1px solid #f59e0b55;color:#fcd34d}
+.ldrefund p{margin:0 0 10px;line-height:1.45}
+.ldrefund .bbtn{width:100%}
