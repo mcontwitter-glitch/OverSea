@@ -5,9 +5,10 @@ import APP from '../config/app.json';
 import { embeddedConfigured } from './embedded';
 import { unauthorized, authHint, unlockAccount, switchOrAddChain, POPUP_BLOCKED } from './walletauth';
 export { unauthorized, authHint };
-import { sol } from './solconnect';
+import { sol, connectSolWallet } from './solconnect';
 import { solConnectSection, bindSolConnectSection, solMenuBlock, openSolMenu, initSol } from './solmenu';
 import { nftNameHtml, nftTitle } from './nftname';
+import { PHANTOM_RDNS, PHANTOM_NAME, PHANTOM_ICON, PHANTOM_DOWNLOAD, phantomEvmProvider, isPhantomEntry, isMobileDevice, inPhantomBrowser, inAppWebView, phantomBrowseLink, guardPhantomProvider, isPhantomChainError } from './phantom';
 import { CBW_NAME, CBS_NAME, type CbKind, offerCoinbaseSdk, preloadCoinbase, prepareCoinbaseConnect, rdnsForKind, nameForKind, kindFromRdns, restoreKind } from './coinbase';
 
 type P6963 = { info: { uuid: string; name: string; icon: string; rdns: string }; provider: any };
@@ -61,12 +62,12 @@ const found = new Map<string, P6963>();
 const LAST = 'multisea-wallet';
 async function tryRestore(p: P6963) {
   if (wallet.address || localStorage.getItem(LAST) !== p.info.rdns) return;
-  try { const a: string[] = await p.provider.request({ method: 'eth_accounts' }); if (a?.[0]) { wallet.address = a[0]; wallet.provider = p.provider; wallet.name = p.info.name; p.provider.on?.('accountsChanged', (x: string[]) => { wallet.address = x[0] || null; emit(); }); emit(); } } catch {}
+  try { const a: string[] = await p.provider.request({ method: 'eth_accounts' }); if (a?.[0]) { wallet.address = a[0]; wallet.provider = guardPhantomProvider(p.provider, p.info.name); wallet.name = p.info.name; p.provider.on?.('accountsChanged', (x: string[]) => { wallet.address = x[0] || null; emit(); }); emit(); } } catch {}
 }
 window.addEventListener('eip6963:announceProvider', (e: any) => { found.set(e.detail.info.uuid, e.detail); tryRestore(e.detail); });
 // Embedded (social) wallet: restore silently if that's what the user signed in with last time.
 export function setWallet(address: string, provider: any, name: string, rdns: string) {
-  wallet.address = address; wallet.provider = provider; wallet.name = name; localStorage.setItem(LAST, rdns);
+  wallet.address = address; wallet.provider = guardPhantomProvider(provider, name); wallet.name = name; localStorage.setItem(LAST, rdns);
   provider.on?.('accountsChanged', (a: string[]) => { wallet.address = a[0] || null; emit(); }); emit();
 }
 // Embedded (social) wallet: restore if that's what the user signed in with last time, or if thirdweb
@@ -81,10 +82,24 @@ window.dispatchEvent(new Event('eip6963:requestProvider'));
 function providers(): P6963[] {
   const list = [...found.values()];
   const eth = (window as any).ethereum;
-  if (!list.length && eth) list.push({ info: { uuid: 'injected', name: eth.isMetaMask ? 'MetaMask' : eth.isCoinbaseWallet ? 'Coinbase Wallet' : 'Browser wallet', icon: '', rdns: 'injected' }, provider: eth });
+  // Legacy fallback (no EIP-6963 announcements): window.ethereum, labeled by what it is.
+  if (!list.length && eth) {
+    const isPh = !!eth.isPhantom || eth === (window as any).phantom?.ethereum;
+    list.push({ info: { uuid: 'injected', name: isPh ? PHANTOM_NAME : eth.isMetaMask ? 'MetaMask' : eth.isCoinbaseWallet ? 'Coinbase Wallet' : 'Browser wallet', icon: isPh ? PHANTOM_ICON : '', rdns: isPh ? PHANTOM_RDNS : 'injected' }, provider: eth });
+  }
+  // Phantom fallback: window.phantom.ethereum / window.ethereum(.providers) isPhantom, even when MetaMask owns window.ethereum. Never duplicated.
+  const ph = phantomEvmProvider();
+  if (ph && !list.some(p => isPhantomEntry(p) || p.provider === ph)) list.push({ info: { uuid: 'phantom-injected', name: PHANTOM_NAME, icon: PHANTOM_ICON, rdns: PHANTOM_RDNS }, provider: ph });
+  // Inside Phantom's mobile browser Phantom goes first.
+  if (inPhantomBrowser()) list.sort((a, b) => +isPhantomEntry(b) - +isPhantomEntry(a));
   return list;
 }
-const isMobile = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+// Legacy Phantom (no EIP-6963 announce) silent restore across page loads.
+setTimeout(() => {
+  if (wallet.address || localStorage.getItem(LAST) !== PHANTOM_RDNS || [...found.values()].some(isPhantomEntry)) return;
+  const ph = phantomEvmProvider(); if (ph) tryRestore({ info: { uuid: 'phantom-injected', name: PHANTOM_NAME, icon: PHANTOM_ICON, rdns: PHANTOM_RDNS }, provider: ph });
+}, 400);
+const isMobile = () => isMobileDevice(); // phones + iPadOS (desktop UA with touch)
 
 export function overlay(html: string) {
   document.querySelector('.wov')?.remove();
@@ -113,15 +128,26 @@ export function openConnect() {
   setTimeout(() => {
     const list = providers();
     const here = location.href.replace(/^https?:\/\//, '');
-    const cbSdk = offerCoinbaseSdk(list, isMobile());
-    const deep = `<div class="gh">Open in a wallet app</div>
+    const phBrowser = inPhantomBrowser(); // Phantom's own mobile browser: only Phantom (no Coinbase / MetaMask app clutter)
+    const cbSdk = !phBrowser && offerCoinbaseSdk(list, isMobile());
+    const phImg = `<img src="${PHANTOM_ICON}" alt="">`;
+    const hasPhantom = list.some(isPhantomEntry);
+    const inApp = inAppWebView();
+    // Mobile, Phantom not injected: Phantom directly in the EVM list via its https browse universal link (a real <a>, no target=_blank).
+    const phMobile = isMobile() && !phBrowser && !hasPhantom ? `<a class="wopt" data-ph="open" href="${esc(phantomBrowseLink())}" rel="noopener noreferrer">${phImg}Phantom<span class="r m" style="margin-left:auto;font-size:11px">Open app</span></a>
+      <div class="phhelp small" data-ph="help"${inApp ? '' : ' hidden'}><span class="mut">${inApp ? "This app's built-in browser may not open wallet apps (you may see &quot;No apps can perform this action&quot;). " : "Phantom didn't open? "}Copy this page's link, then open Phantom, go to its Browser tab and paste it.</span>
+        <button type="button" class="bbtn ghost sm" data-ph="copy">Copy link for Phantom</button><span class="phcopied ok small" data-ph="copied" hidden></span></div>` : '';
+    // Desktop, Phantom not installed: install link.
+    const phDesktop = !isMobile() && !hasPhantom ? `<a class="wopt" href="${PHANTOM_DOWNLOAD}" target="_blank" rel="noopener noreferrer">${phImg}Phantom<span class="r m" style="margin-left:auto;font-size:11px">Install</span></a>` : '';
+    const deep = phBrowser ? '' : `<div class="gh">Open in a wallet app</div>
       <a class="wopt" href="https://metamask.app.link/dapp/${here}"><img src="/logos/metamask.svg" alt="">MetaMask app</a>`;
     const m = overlay(`<h3>Connect wallet</h3>
       <div class="gh">New to crypto? Sign in</div>
       <div class="socials"><button class="wopt soc" data-social="x"><span class="sico">𝕏</span>Sign in with X</button><button class="wopt soc" data-social="google"><span class="sico g">G</span>Sign in with Google</button></div>
       ${embeddedConfigured ? '<p class="mut small">Creates a free embedded wallet for you. No seed phrase, works on every MultiSea chain.</p>' : '<p class="setup small"><b>Setup needed (admin):</b> add a thirdweb Client ID as <code>VITE_THIRDWEB_CLIENT_ID</code> to enable social sign-in.</p>'}
       <div class="gh">Or connect a wallet</div>
-      ${list.length ? list.map(p => `<button class="wopt" data-uuid="${esc(p.info.uuid)}">${p.info.icon ? `<img src="${esc(p.info.icon)}" alt="">` : '<span class="wdot"></span>'}${esc(p.info.name)}</button>`).join('') : `<p class="mut">No browser wallet detected${isMobile() ? '. Use Coinbase Wallet below, or open this page in your wallet app:' : '. Install MetaMask, Rabby, Coinbase Wallet or OKX.'}</p>`}
+      ${list.length ? list.map(p => `<button class="wopt" data-uuid="${esc(p.info.uuid)}">${p.info.icon ? `<img src="${esc(p.info.icon)}" alt="">` : '<span class="wdot"></span>'}${esc(p.info.name)}</button>`).join('') : phBrowser ? '' : `<p class="mut">No browser wallet detected${isMobile() ? '. Open this page in your wallet app (Phantom or MetaMask), or use Coinbase Wallet below:' : '. Install Phantom, MetaMask, Rabby, Coinbase Wallet or OKX.'}</p>`}
+      ${phMobile}${phDesktop}
       ${cbSdk ? `<button class="wopt" data-cbw="eoa"><img src="/logos/coinbase.svg" alt="">${CBW_NAME}</button><button class="wopt" data-cbw="smart"><img src="/logos/coinbase.svg" alt="">${CBS_NAME}</button>` : ''}
       ${isMobile() || !list.length ? deep : ''}
       ${solConnectSection()}`);
@@ -135,13 +161,25 @@ export function openConnect() {
       try { const r = await (await import('./embedded')).connectSocial(s); m.remove(); setWallet(r.address, r.provider, r.name, 'embedded'); }
       catch (e: any) { localStorage.removeItem(LAST); (m.querySelector('.socials') as HTMLElement).insertAdjacentHTML('afterend', `<p class="err">${esc(e?.message || e)}</p>`); (b as HTMLElement).textContent = s === 'x' ? 'Sign in with X' : 'Sign in with Google'; }
     }));
+    const copyBtn = m.querySelector<HTMLElement>('[data-ph=copy]');
+    copyBtn?.addEventListener('click', async () => {
+      const url = location.href; let ok = false;
+      try { await navigator.clipboard.writeText(url); ok = true; } catch {
+        try { const t = document.createElement('textarea'); t.value = url; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0'; document.body.appendChild(t); t.select(); ok = document.execCommand('copy'); t.remove(); } catch {}
+      }
+      const out = m.querySelector<HTMLElement>('[data-ph=copied]'); if (out) { out.hidden = false; out.textContent = ok ? "Copied! Paste in Phantom's browser tab" : 'Copy failed. Long-press the address bar to copy the link.'; }
+    });
+    // Outside restricted in-app browsers, still reveal the copy helper if the Phantom app did not take over (page stays visible).
+    m.querySelector<HTMLElement>('[data-ph=open]')?.addEventListener('click', () => { setTimeout(() => { const h = m.querySelector<HTMLElement>('[data-ph=help]'); if (h && !document.hidden) h.hidden = false; }, 2500); });
     m.querySelectorAll('[data-uuid]').forEach(b => b.addEventListener('click', async () => {
       const p = list.find(x => x.info.uuid === (b as HTMLElement).dataset.uuid)!;
       try {
         const accts: string[] = await p.provider.request({ method: 'eth_requestAccounts' });
-        wallet.address = accts[0]; wallet.provider = p.provider; wallet.name = p.info.name; localStorage.setItem(LAST, p.info.rdns);
+        wallet.address = accts[0]; wallet.provider = guardPhantomProvider(p.provider, p.info.name); wallet.name = p.info.name; localStorage.setItem(LAST, p.info.rdns);
         p.provider.on?.('accountsChanged', (a: string[]) => { wallet.address = a[0] || null; emit(); });
         m.remove(); emit();
+        // One Phantom connect for both sides: also connect Phantom's Solana account when available. Never blocks or fails the EVM connect.
+        if (isPhantomEntry(p) && !sol.address && (window as any).phantom?.solana) connectSolWallet('phantom').catch(() => {});
       } catch (e: any) { (m.querySelector('h3') as HTMLElement).insertAdjacentHTML('afterend', `<p class="err">${esc(e?.code === 4001 ? 'Connection rejected in wallet.' : e?.message || e)}</p>`); }
     }));
     // Coinbase Wallet through its SDK: the wallet returns the user to THIS browser (no in-app browser hop). The provider is preloaded so the click opens it immediately.
@@ -275,6 +313,7 @@ function revertReason(e: any): string | null {
 }
 export function friendly(e: any, chainKey?: string): string {
   try { console.error('[MultiSea]', e); } catch {}
+  for (let c = e, i = 0; c && i < 8; c = c.cause ?? c.error, i++) if (isPhantomChainError(c)) return String(c.message);
   if (e instanceof TypeError && /Failed to fetch|NetworkError|Load failed|fetch/i.test(e.message)) return API_DOWN_MSG;
   if (e?.name === 'AbortError') return API_DOWN_MSG;
   const m = String(e?.shortMessage || e?.details || e?.message || e);

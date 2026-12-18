@@ -900,3 +900,4 @@ body.embedbody #app{min-height:100vh}
 /* ERC-6551 NFT wallets (tbakit / founder toggle) */
 .fnd label.ldtog{display:flex;flex-direction:row;gap:10px;align-items:flex-start;background:#141414;border:1px solid #262626;border-radius:12px;padding:10px 12px;margin:0 0 6px;cursor:pointer}
 h1 .tbatag{vertical-align:middle;margin-left:8px;font-size:11px}
+.phhelp{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:-2px 0 8px;padding:8px 12px;border:1px dashed #ab9ff266;border-radius:12px}.phhelp[hidden]{display:none}.phhelp .bbtn{width:auto;margin:0;padding:6px 12px}.phhelp .phcopied[hidden]{display:none}
