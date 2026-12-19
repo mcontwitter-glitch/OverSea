@@ -196,8 +196,9 @@ function mountSwapFounder(slot: HTMLElement | null, col: FounderCol) {
       const sum = document.createElement('summary'); sum.className = 'small'; sum.textContent = 'Advanced: single-chain escrow';
       const inner = document.createElement('div');
       det.append(sum, inner); slot.append(det);
-      u.mountFounderSwap(inner, col.deployments, { name: col.name, supply: col.supply });
-    } else u.mountFounderSwap(slot, col.deployments, { name: col.name, supply: col.supply });
+      slot.hidden = false; // the inner mount unhides its own slot (inner), so show the Advanced section itself
+      u.mountFounderSwap(inner, col.deployments, { name: col.name, supply: col.supply, slug: col.slug });
+    } else u.mountFounderSwap(slot, col.deployments, { name: col.name, supply: col.supply, slug: col.slug });
   }).catch(() => {});
 }
 async function hasSingleChainEscrow(deps: Dep[]): Promise<boolean> {
@@ -215,7 +216,7 @@ function mountXSwapFounder(slot: HTMLElement | null, col: FounderCol) {
   if (!slot) return;
   if (xswapEl) { slot.replaceWith(xswapEl); return; }
   if (!xAny(col.deployments)) return;
-  xswapEl = slot; import('./xswap').then(u => u.mountXFounder(slot, col.deployments, { name: col.name, supply: col.supply })).catch(() => {});
+  xswapEl = slot; import('./xswap').then(u => u.mountXFounder(slot, col.deployments, { name: col.name, supply: col.supply, slug: col.slug })).catch(() => {});
 }
 
 // Bitcoin bridge section: only when config/btcbridge.json has a factory for one of this collection's chains (no import otherwise).

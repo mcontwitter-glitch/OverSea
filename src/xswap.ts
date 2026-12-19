@@ -8,6 +8,7 @@ import { esc, short } from './gx';
 import { ipfsPath, decodeDataJson } from './datauri';
 import { THIRDWEB_CLIENT_ID } from './embedded';
 import { xFactory, X_EIDS } from './swapescrowflag';
+import { thumbSlot, hydrateThumbs } from './nftthumb';
 
 type Dep = { chain: string; address: string };
 const chains = CFG.chains as Record<string, { name: string; chainId: number; native: string; explorer: string }>;
@@ -289,7 +290,7 @@ function pickedOf(r: FRow): { ids: bigint[]; amounts: bigint[]; units: number; e
 
 const GW = 'https://gateway.pinata.cloud/ipfs/';
 const pinReady = () => !!THIRDWEB_CLIENT_ID;
-export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | undefined, col: { name?: string; supply?: number } = {}) {
+export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | undefined, col: { name?: string; supply?: number; slug?: string } = {}) {
   function imgPreviewSrc(file: File | null, preview: string, url: string) {
     if (file && preview) return preview;
     const u = url.trim(); if (!u) return '';
@@ -520,6 +521,7 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
       h += fundHtml(who);
     }
     slot.innerHTML = h + (S.msg ? '<p class="small">' + S.msg + '</p>' : '');
+    hydrateThumbs(slot);
   };
 
   const imgFieldHtml = () => {
@@ -569,7 +571,7 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
       else if (!r.owned.size) h += '<span class="mut">none found in your wallet</span>';
       else {
         h += '<label class="chk"><input type="checkbox" data-xfall="' + esc(r.chain) + '"' + (all ? ' checked' : '') + (S.busy ? ' disabled' : '') + '> select all (' + r.owned.size + ')</label>';
-        h += '<div class="swpick" style="max-height:180px;overflow:auto">' + [...r.owned.entries()].slice(0, 1000).map(([id, b]) => '<label class="chk"><input type="checkbox" data-xfpick="' + esc(r.chain) + '" value="' + id + '"' + (r.picked.has(id) ? ' checked' : '') + (S.busy ? ' disabled' : '') + '> #' + id + (r.is1155 ? ' <i class="mut">×' + b + '</i>' : '') + '</label>').join('') + '</div>';
+        h += '<div class="swpick" style="max-height:180px;overflow:auto">' + [...r.owned.entries()].slice(0, 1000).map(([id, b]) => '<label class="chk nthl"><input type="checkbox" data-xfpick="' + esc(r.chain) + '" value="' + id + '"' + (r.picked.has(id) ? ' checked' : '') + (S.busy ? ' disabled' : '') + '>' + thumbSlot(r.chain, r.collection, id, col.slug) + ' #' + id + (r.is1155 ? ' <i class="mut">×' + b + '</i>' : '') + '</label>').join('') + '</div>';
       }
       h += '<input data-xfman="' + esc(r.chain) + '" placeholder="' + (r.is1155 ? 'Or type IDs: 12:3, 40' : 'Or type IDs: 12, 40, 41') + '" value="' + esc(r.manual) + '">'
         + (p.err ? ' <span class="err">' + esc(p.err) + '</span>' : p.units ? ' <span class="mut">' + p.units + ' selected</span>' : '') + '</div>';

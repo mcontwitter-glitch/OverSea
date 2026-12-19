@@ -912,3 +912,15 @@ h1 .tbatag{vertical-align:middle;margin-left:8px;font-size:11px}
 .ldrefamt{font-family:var(--mono,monospace);font-size:13px;font-weight:700;padding:2px 8px;border-radius:999px;background:#f59e0b22;border:1px solid #f59e0b55;color:#fcd34d}
 .ldrefund p{margin:0 0 10px;line-height:1.45}
 .ldrefund .bbtn{width:100%}
+/* Escrow deposit pickers: tiny NFT thumbnail previews beside #tokenId */
+.nth{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;border-radius:6px;overflow:hidden;background:linear-gradient(135deg,#1a2430,#0f151d);vertical-align:middle}
+.nth img{width:100%;height:100%;object-fit:cover;display:block}
+.nth.nth-none{display:none}
+.swpick label.chk.nthl{display:inline-flex;align-items:center;gap:6px;padding:3px 8px 3px 4px;border:1px solid #262f3a;border-radius:9px;background:#0a0f16;cursor:pointer;line-height:1.2}
+.swpick label.chk.nthl:hover{border-color:#3a4a5a}
+.swpick label.chk.nthl:has(input:checked){border-color:#45bdfa;box-shadow:0 0 0 1px #45bdfa55;background:#0d1a26;color:#fff}
+.swpick label.chk.nthl:has(input:focus-visible){outline:2px solid #45bdfa;outline-offset:1px}
+.swpick label.chk.nthl input{margin:0}
+.swpick:has(label.nthl){gap:6px}
+.swrow1155 label.chk.nthl{padding:2px 6px 2px 3px}
+@media (max-width:480px){.nth{width:26px;height:26px}.swpick label.chk.nthl{padding:2px 7px 2px 3px;gap:5px}}

@@ -9,6 +9,7 @@ import { wallet, readClient, ensureChain, vchain, friendly, onWallet, openConnec
 import { logo, esc, short } from './gx';
 import { swapFactory } from './swapescrowflag';
 import { ownedNfts, insightOn } from './insight';
+import { thumbSlot, hydrateThumbs } from './nftthumb';
 import { ipfsPath, decodeDataJson } from './datauri';
 import { THIRDWEB_CLIENT_ID } from './embedded';
 
@@ -244,10 +245,10 @@ const manualHint = (std: Std) => std === 1155 ? 'Or type token IDs with amounts 
 const manualPh = (std: Std) => std === 1155 ? '12:3, 40, 41:2' : '12, 40, 41';
 
 /** Founder picker (checkbox list). ERC-1155: each checked id gets an amount box (max = your balance). */
-function pickerHtml(o: Owned | null, picked: Map<number, number>, manual: string, key: string, std: Std) {
+function pickerHtml(o: Owned | null, picked: Map<number, number>, manual: string, key: string, std: Std, chain = '', collection = '', slug?: string) {
   const list = o == null ? '<p class="mut small"><span class="spin"></span> Loading your NFTs…</p>'
     : o.ids.length ? `<div class="swpick${std === 1155 ? ' sw1155p' : ''}">${o.ids.slice(0, 400).map(id => { const on = picked.has(id); const b = o.bals.get(id) || 1;
-      const lab = `<label class="chk"><input type="checkbox" data-sw-pick="${key}" value="${id}" ${on ? 'checked' : ''}> #${id}${std === 1155 ? ` <i class="mut">×${b}</i>` : ''}</label>`;
+      const lab = `<label class="chk${chain ? ' nthl' : ''}"><input type="checkbox" data-sw-pick="${key}" value="${id}" ${on ? 'checked' : ''}> ${chain ? thumbSlot(chain, collection, id, slug) + ' ' : ''}#${id}${std === 1155 ? ` <i class="mut">×${b}</i>` : ''}</label>`;
       return std === 1155 ? `<div class="swrow1155${on ? ' on' : ''}">${lab}${on ? `<input class="swqin" type="number" min="1" max="${b}" data-sw-qf="${key}" data-id="${id}" value="${picked.get(id) || 1}" aria-label="Copies of #${id}"><span class="mut small">of ${b}</span>` : ''}</div>` : lab; }).join('')}</div>`
     : '<p class="mut small">No NFTs of this collection found in your wallet on this chain.</p>';
   return `${list}<label class="small"><span>${manualHint(std)}</span><input data-sw-manual="${key}" placeholder="${manualPh(std)}" value="${esc(manual)}"></label>`;
@@ -601,7 +602,7 @@ export async function swapFounderAccess(deps: Dep[] | null | undefined): Promise
   return hits.some(Boolean);
 }
 
-export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | undefined, col: { name?: string; supply?: number } = {}) {
+export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | undefined, col: { name?: string; supply?: number; slug?: string } = {}) {
   if (!slot) return;
   const ds = (deps || []).filter(d => d?.address && swapFactory(d.chain) && chains[d.chain]);
   if (!ds.length) return;
@@ -648,7 +649,7 @@ export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | 
       const sel = selection(r.picked, r.manual, r.std);
       return `<div class="swfr">${head} <span class="mut small">escrow ${addrLink(r.k, r.escrow)}</span>
         <p class="mut small">Deposit more ${r.std === 1155 ? 'copies' : 'NFTs'} into the escrow. You receive ${ft(r.tpn)} tokens per ${u} from the reserve with no fee, like the allocation at creation. Max ${mx} ${r.std === 1155 ? 'copies' : 'NFTs'} per transaction.</p>
-        ${pickerHtml(r.ids, r.picked, r.manual, 'f' + i, r.std)}
+        ${pickerHtml(r.ids, r.picked, r.manual, 'f' + i, r.std, r.k, r.collection, col.slug)}
         ${r.tpn != null ? selLine(r, sel, r.tpn) : ''}
         <button class="bbtn" data-swf="dep" data-swi="${i}" ${r.busy || !sel.copies || sel.copies > mx ? 'disabled' : ''}>${r.busy ? 'Working…' : `Approve escrow &amp; deposit more ${r.std === 1155 ? 'copies' : 'NFTs'}`}</button>${msg}
         <details class="swedit" data-swf-edit="${i}" ${r.editOpen ? 'open' : ''}><summary>Edit token info</summary>
@@ -670,7 +671,7 @@ export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | 
       <label class="small"><span>Fallback fee wallet <i class="mut">(used if the collection has no ERC-2981 royalty)</i></span><input data-swf-in="fallback" data-swi="${i}" placeholder="0x…" value="${esc(r.fallback)}"></label>
       ${metaFieldsHtml(r.meta, i, 'Token info')}
       <p class="small">Your ${r.std === 1155 ? 'copies' : 'NFTs'} to put in the escrow <span class="mut">(optional)</span></p>
-      ${pickerHtml(r.ids, r.picked, r.manual, 'f' + i, r.std)}
+      ${pickerHtml(r.ids, r.picked, r.manual, 'f' + i, r.std, r.k, r.collection, col.slug)}
       ${tpn != null ? selLine(r, sel, tpn, rem) : ''}
       ${r.fee != null ? `<p class="small swcfee">Creation fee: <b>${ft(r.fee, 6)} ${esc(chains[r.k]?.native || '')}</b>${r.feeUsd != null && r.fee > 0n ? ` (~$${(Number(formatUnits(r.fee, 18)) * r.feeUsd).toLocaleString(undefined, { maximumFractionDigits: 2 })})` : ''} <span class="mut">(paid in ${esc(chains[r.k]?.native || 'native coin')} with the create transaction; any extra sent is refunded)</span></p>` : ''}
       <button class="bbtn" data-swf="create" data-swi="${i}" ${r.busy || !ok ? 'disabled' : ''}>${r.busy ? 'Working…' : sel.copies ? 'Approve factory &amp; add swap escrow' : 'Add swap escrow'}</button>${msg}</div>`;
@@ -678,6 +679,7 @@ export function mountFounderSwap(slot: HTMLElement | null, deps: Dep[] | null | 
   const draw = () => {
     if (!slot.isConnected && !loaded) return;
     slot.innerHTML = `<h4>Swap escrow (NFT ⇄ token)</h4>${loaded ? rows.map(rowHtml).join('') : '<p class="mut small"><span class="spin"></span> Loading…</p>'}`;
+    hydrateThumbs(slot);
   };
   const err = (e: any, k: string) => rejected(e) ? 'Rejected in wallet.' : `<span class="err">${esc(friendly(e, k))}</span>`;
   const doDeposit = async (r: FRow) => {
