@@ -3,7 +3,7 @@
 // Hub = home chain with the token and pool; vaults = deposit points on each chain. Messages go over LayerZero V2.
 import { createWalletClient, custom, formatUnits, parseAbi, keccak256, toHex, type Hex } from 'viem';
 import CFG from '../config/collections.json';
-import { wallet, readClient, bulkClient, ensureChain, vchain, friendly } from './wallet';
+import { wallet, readClient, bulkClient, ensureChain, vchain, friendly, onWallet } from './wallet';
 import { esc, short } from './gx';
 import { ipfsPath, decodeDataJson } from './datauri';
 import { THIRDWEB_CLIENT_ID } from './embedded';
@@ -117,8 +117,20 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     sChain: refs[0].chain, sIds: '', sTo: '', sFee: null as bigint | null, sApproved: null as boolean | null,
     bUnits: '1', bDest: 'any', bTo: '', bFee: null as bigint | null, bCost: null as bigint | null,
     busy: false, msg: '', loaded: false, img: '', imgFor: '',
+    // UI-only state (the swap itself still reads sIds / bUnits / bDest / sChain above).
+    tab: 'sell' as 'sell' | 'buy', picked: new Map<string, Map<number, number>>(), manual: new Map<string, string>(), manualOpen: false, userChain: false,
+    owned: new Map<string, Map<number, number> | null>(), ownedFor: '', ownedBusy: false,
   };
   const ref = (k: string) => refs.find(r => r.chain === k);
+  const chainRank = (k: string) => { const i = ORDER.indexOf(k); return i < 0 ? 99 : i; };
+  const refChains = [...refs].sort((a, b) => (a.chain === hubChain ? -1 : b.chain === hubChain ? 1 : chainRank(a.chain) - chainRank(b.chain)));
+  // Collection behind these vaults (for the header logo and thumbnail slug).
+  const COLS = ((CFG as any).collections || []) as { slug: string; name: string; deployments: Dep[] }[];
+  const COLI = COLS.find(c => (c.deployments || []).some(d => refs.some(r => r.chain === d.chain && lc(d.address) === lc(r.collection))));
+  const colName = COLI?.name || 'Collection';
+  const colSlug = COLI?.slug || '';
+  const chainLogo = (k: string) => '<img class="x4cl" src="' + import.meta.env.BASE_URL + 'logos/' + esc(k) + '.svg" alt="" width="16" height="16">';
+
   const load = async () => {
     const pc = readClient(hubChain), who = wallet.address as Hex | undefined;
     try {
@@ -130,11 +142,36 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
         S.bal = await pc.readContract({ address: tok, abi: ERC20, functionName: 'balanceOf', args: [who] }) as bigint;
         S.allow = await pc.readContract({ address: tok, abi: ERC20, functionName: 'allowance', args: [who, hub] }) as bigint;
         await Promise.all(refs.map(async r => { const n = await readClient(r.chain).readContract({ address: r.vault, abi: XV, functionName: 'owedCount', args: [who] }).catch(() => 0n); S.owed.set(r.chain, Number(n)); }));
-      }
+      } else { S.bal = null; S.allow = null; }
     } catch (e) { S.msg = '<span class="err">' + esc(friendly(e, hubChain)) + '</span>'; }
     if (S.token && S.imgFor !== S.token) { S.imgFor = S.token; loadImg(S.token).catch(() => {}); }
     S.loaded = true; await quote();
+    loadOwned();
   };
+  /** The connected wallet's NFTs of this collection on every swap chain (same lookup the Founder picker uses). */
+  const loadOwned = async () => {
+    const who = lc(wallet.address);
+    if (!who) { S.owned.clear(); S.ownedFor = ''; return; }
+    if (S.ownedFor === who && (S.ownedBusy || refs.every(r => S.owned.get(r.chain)))) return;
+    S.ownedFor = who; S.ownedBusy = true; S.owned.clear(); draw();
+    const sup = Number(S.supply) || 0;
+    await Promise.all(refs.map(async r => {
+      const m = await founderOwned(r.chain, r.collection, r.is1155, sup).catch(() => new Map<number, number>());
+      if (S.ownedFor === who) S.owned.set(r.chain, m);
+    }));
+    if (S.ownedFor !== who) return;
+    S.ownedBusy = false;
+    // Default the sell chain to one where the wallet actually holds NFTs.
+    const cur = S.owned.get(S.sChain);
+    if (!S.userChain && !S.picked.get(S.sChain)?.size && !(S.manual.get(S.sChain) || '').trim() && cur) {
+      // Start on the chain where the wallet holds the most NFTs (hub chain wins ties).
+      const alt = [...refChains].sort((a, b) => countOf(S.owned.get(b.chain)) - countOf(S.owned.get(a.chain))).find(r => countOf(S.owned.get(r.chain)) > 0);
+      if (alt && countOf(S.owned.get(alt.chain)) <= countOf(cur)) { draw(); return; }
+      if (alt && alt.chain !== S.sChain) { S.sChain = alt.chain; syncIds(); await quote(); return; }
+    }
+    draw();
+  };
+  const countOf = (m: Map<number, number> | null | undefined) => m ? [...m.values()].reduce((a, b) => a + b, 0) : 0;
   /** Token image from the token's contractURI metadata (ipfs:// pinned or data: JSON), same source the single-chain Token tab uses. */
   const loadImg = async (tok: Hex) => {
     const uri = String(await readClient(hubChain).readContract({ address: tok, abi: parseAbi(['function contractURI() view returns (string)']), functionName: 'contractURI' }) || '');
@@ -164,51 +201,246 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     } catch {}
     if (my === qn) draw();
   };
-  const draw = () => {
-    if (!S.loaded) { el.innerHTML = '<div class="swbox"><p class="small">Loading 404 swap…</p></div>'; return; }
+
+  // ---- sell selection: picked thumbnails + optional manual ids -> S.sIds (the string sell/quote parse) ----
+  const pickedOfChain = (k: string) => { let m = S.picked.get(k); if (!m) { m = new Map(); S.picked.set(k, m); } return m; };
+  const syncIds = () => {
+    const r = ref(S.sChain); const is1155 = !!r?.is1155;
+    const man = (S.manual.get(S.sChain) || '').trim();
+    const parts = [...pickedOfChain(S.sChain)].map(([id, a]) => is1155 && a !== 1 ? id + ':' + a : String(id));
+    if (man) {
+      const t = parseIds(man, is1155);
+      if (t.err && !t.ids.length) parts.push(man);
+      else t.ids.forEach((id, i) => { if (!pickedOfChain(S.sChain).has(Number(id))) parts.push(is1155 ? id + ':' + t.amounts[i] : String(id)); });
+    }
+    S.sIds = parts.join(', ');
+  };
+  const sellUnits = () => { const r = ref(S.sChain); const p = r ? parseIds(S.sIds, r.is1155) : null; return p && !p.err ? p.units : 0; };
+
+  // ---- rendering ----
+  const sym = () => esc(S.symbol);
+  const fmtTok = (v: bigint | null | undefined) => v == null ? '—' : ft(v, 2);
+  const sellNet = () => S.tpn != null ? S.tpn - S.tpn * 1500n / 10000n : null;
+  const buyGross = () => S.tpn != null ? S.tpn + S.tpn * 1000n / 10000n : null;
+  const plural = (n: number, w = 'NFT') => n + ' ' + w + (n === 1 ? '' : 's');
+
+  const thumb = (chain: string, id: number) => {
+    const r = ref(chain);
+    return r ? thumbSlot(chain, r.collection, id, colSlug || undefined) : '';
+  };
+
+  const headerHtml = () => {
+    const logo = S.img ? '<img class="x4logo" src="' + esc(S.img) + '" alt="">'
+      : colSlug ? '<img class="x4logo" src="' + import.meta.env.BASE_URL + 'img/' + esc(colSlug) + '/s/1.webp" alt="">'
+      : '<span class="x4logo x4logo-ph">404</span>';
+    return '<div class="x4head">' + logo
+      + '<div class="x4title"><div class="x4name">' + esc(colName) + '</div><span class="x4badge">404 Swap</span></div>'
+      + '<div class="x4tok" title="Token contract on ' + cname(hubChain) + '">' + chainLogo(hubChain) + '<b>' + sym() + '</b><span class="x4tokchain">on ' + cname(hubChain) + '</span>'
+      + (S.token ? '<span class="mono x4addr">' + esc(short(S.token)) + '</span><button type="button" class="x4copy" data-xui="copy" data-x4addr="' + esc(S.token) + '" aria-label="Copy token address" title="Copy token address"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button>' : '')
+      + '</div></div>';
+  };
+
+  const balancesHtml = () => {
     const who = wallet.address;
-    const r = ref(S.sChain); const p = r ? parseIds(S.sIds, r.is1155) : null;
-    const net = S.tpn != null ? S.tpn - S.tpn * 1500n / 10000n : null;
-    const inv = S.spokes.map(s => cname(s.chain) + ': <b>' + s.units.toString() + '</b>').join(' · ') || 'none yet';
+    const totalOwned = refs.reduce((a, r) => a + countOf(S.owned.get(r.chain)), 0);
+    const pills = refChains.map(r => { const m = S.owned.get(r.chain); const n = m ? countOf(m) : null;
+      return '<span class="x4pill' + (n ? ' has' : '') + '">' + chainLogo(r.chain) + cname(r.chain) + ' <b>' + (n == null ? (who ? '…' : '—') : n) + '</b></span>'; }).join('');
+    const poolPills = [...S.spokes].sort((a, b) => chainRank(a.chain) - chainRank(b.chain)).map(s => '<span class="x4pill' + (s.units > 0n ? ' has' : '') + '">' + chainLogo(s.chain) + cname(s.chain) + ' <b>' + s.units.toString() + '</b></span>').join('');
+    const pct = S.supply > 0n ? Math.min(100, Number(S.total * 1000n / S.supply) / 10) : 0;
+    return '<div class="x4stats">'
+      + '<div class="x4stat x4bal"><div class="x4lbl">Your balances</div>'
+      + (who
+        ? '<div class="x4balrow"><div><div class="x4big">' + (S.bal != null ? fmtTok(S.bal) : '…') + ' <span>' + sym() + '</span></div><div class="x4sub">on ' + cname(hubChain) + '</div></div>'
+          + '<div class="x4balnft"><div class="x4big">' + (S.ownedBusy && !refs.some(r => S.owned.get(r.chain)) ? '…' : totalOwned) + ' <span>NFT' + (totalOwned === 1 ? '' : 's') + '</span></div><div class="x4sub">' + esc(colName) + ' owned</div></div></div>'
+          + '<div class="x4pills">' + pills + '</div>'
+        : '<div class="x4connect"><p>Connect your wallet to see your ' + sym() + ' balance and your NFTs.</p><button type="button" class="x4btn x4btn-sm" data-xui="connect">Connect wallet</button></div>')
+      + '</div>'
+      + '<div class="x4stat x4pool"><div class="x4lbl">NFTs in the pool</div>'
+      + '<div class="x4big">' + S.total.toString() + ' <span>/ ' + Number(S.supply).toLocaleString() + '</span></div>'
+      + '<div class="x4bar"><i style="width:' + pct + '%"></i></div>'
+      + '<div class="x4pills">' + (poolPills || '<span class="x4sub">No chains yet</span>') + '</div></div>'
+      + '</div>';
+  };
+
+  const sellHtml = () => {
+    const who = wallet.address;
+    const r = ref(S.sChain); const is1155 = !!r?.is1155;
+    const p = r ? parseIds(S.sIds, is1155) : null;
+    const units = p && !p.err ? p.units : 0;
+    const net = sellNet();
+    const owned = S.owned.get(S.sChain);
+    const picked = pickedOfChain(S.sChain);
+    const man = S.manual.get(S.sChain) || '';
+    const chainPills = refChains.map(x => { const m = S.owned.get(x.chain); const n = m ? countOf(m) : null;
+      return '<button type="button" class="x4chain' + (x.chain === S.sChain ? ' on' : '') + '" data-xui="schain" data-x4chain="' + esc(x.chain) + '" aria-pressed="' + (x.chain === S.sChain) + '">' + chainLogo(x.chain) + '<span>' + cname(x.chain) + '</span>'
+        + (who ? '<b>' + (n == null ? '…' : n) + '</b>' : '') + '</button>'; }).join('');
+    let grid = '';
+    if (!who) grid = '<div class="x4empty"><p>Connect your wallet to see the NFTs you can sell.</p><button type="button" class="x4btn x4btn-sm" data-xui="connect">Connect wallet</button></div>';
+    else if (!owned) grid = '<div class="x4empty"><span class="x4spin"></span><p>Looking for your ' + esc(colName) + ' on ' + cname(S.sChain) + '…</p></div>';
+    else if (!owned.size) {
+      const other = refChains.filter(x => x.chain !== S.sChain && countOf(S.owned.get(x.chain)) > 0);
+      grid = '<div class="x4empty"><p>You don\'t hold any ' + esc(colName) + ' on ' + cname(S.sChain) + '.</p>'
+        + (other.length ? '<div class="x4emptyalts"><span>You have NFTs on</span>' + other.map(x => '<button type="button" class="x4chain" data-xui="schain" data-x4chain="' + esc(x.chain) + '">' + chainLogo(x.chain) + '<span>' + cname(x.chain) + '</span><b>' + countOf(S.owned.get(x.chain)) + '</b></button>').join('') + '</div>' : '')
+        + '</div>';
+    } else {
+      const ids = [...owned.keys()].sort((a, b) => a - b);
+      grid = '<div class="x4grid">' + ids.map(id => { const on = picked.has(id); const bal = owned.get(id) || 1;
+        return '<button type="button" class="x4nft' + (on ? ' on' : '') + '" data-xui="pick" data-x4id="' + id + '" aria-pressed="' + on + '" aria-label="#' + id + (on ? ', selected' : '') + '">'
+          + thumb(S.sChain, id) + '<span class="x4nftid">#' + id + (is1155 && bal > 1 ? ' ×' + bal : '') + '</span><span class="x4check" aria-hidden="true">✓</span></button>'; }).join('') + '</div>';
+    }
+    const canAll = !!owned && owned.size > 0;
+    const tools = '<div class="x4gridhead"><span class="x4lbl">Your NFTs on ' + cname(S.sChain) + '</span>'
+      + '<span class="x4count' + (units ? ' has' : '') + '">' + units + ' / ' + MAX_UNITS + ' selected</span></div>'
+      + (canAll ? '<div class="x4tools"><button type="button" class="x4mini" data-xui="all">Select all (up to ' + MAX_UNITS + ')</button><button type="button" class="x4mini" data-xui="clear"' + (picked.size || man ? '' : ' disabled') + '>Clear</button></div>' : '');
+    const manual = '<details class="x4manual"' + (S.manualOpen || man ? ' open' : '') + '><summary>Enter IDs manually</summary>'
+      + '<input class="x4input" data-x="sManual" inputmode="' + (is1155 ? 'text' : 'numeric') + '" placeholder="' + (is1155 ? '12:3, 40' : '12, 40, 41') + '" value="' + esc(man) + '" autocomplete="off" aria-label="Token IDs"></details>';
+    const cross = S.sChain !== hubChain;
+    const recv = units && net != null ? fmtTok(net * BigInt(units)) + ' ' + sym() : '—';
+    const rows = '<div class="x4q">'
+      + '<div class="x4qr"><span>You sell</span><b>' + (units ? plural(units) + ' <i>on ' + cname(S.sChain) + '</i>' : '—') + '</b></div>'
+      + '<div class="x4qr big"><span>You receive</span><b>' + recv + ' <i>on ' + cname(hubChain) + '</i></b></div>'
+      + '<div class="x4qr sub"><span>Rate</span><b>' + (net != null ? fmtTok(net) + ' ' + sym() + ' per NFT' : '—') + ' <em>after 15% sell fee</em></b></div>'
+      + '<div class="x4qr"><span>LayerZero fee</span><b>' + (cross ? nat(S.sChain, S.sFee) + (S.sFee == null ? '' : '') : 'None <i>(same chain)</i>') + '</b></div>'
+      + '<div class="x4qr"><span>Est. arrival</span><b>' + (cross ? 'About 1–5 minutes' : 'Instant') + '</b></div>'
+      + '</div>';
+    const err = p?.err ? '<p class="x4err">' + esc(p.err) + '</p>' : '';
+    let cta = '';
+    if (!who) cta = '<button type="button" class="x4btn" data-xui="connect">Connect wallet</button>';
+    else if (S.sApproved === false && units) cta = '<button type="button" class="x4btn" data-xact="approveNft"' + (S.busy ? ' disabled' : '') + '>Approve NFTs on ' + cname(S.sChain) + '</button>';
+    else cta = '<button type="button" class="x4btn" data-xact="sell"' + (S.busy || !p || !!p.err || !units ? ' disabled' : '') + '>' + (units ? 'Sell ' + plural(units) + (net != null ? ' for ' + fmtTok(net * BigInt(units)) + ' ' + sym() : '') : 'Select NFTs to sell') + '</button>';
+    return '<div class="x4pane"><div class="x4field"><span class="x4lbl">Sell from</span><div class="x4chains">' + chainPills + '</div></div>'
+      + '<div class="x4picker">' + tools + grid + manual + '</div>' + rows + err + cta + '</div>';
+  };
+
+  const buyHtml = () => {
+    const who = wallet.address;
+    const bu = Number(S.bUnits);
+    const okU = Number.isInteger(bu) && bu >= 1 && bu <= MAX_UNITS;
+    const gross = buyGross();
+    const cost = S.bCost ?? (okU && gross != null ? gross * BigInt(bu) : null);
+    const stock = S.bDest === 'any' ? Number(S.total) : Number(S.spokes.find(s => s.chain === S.bDest)?.units ?? 0n);
+    const needApprove = S.bCost != null && (S.allow ?? 0n) < S.bCost;
+    const approved = S.bCost != null && !needApprove && who;
+    const insufficient = !!who && S.bal != null && cost != null && S.bal < cost;
+    const stepper = '<div class="x4field"><div class="x4gridhead"><span class="x4lbl">How many NFTs</span><span class="x4count">' + stock.toLocaleString() + ' available' + (S.bDest === 'any' ? ' in the pool' : ' on ' + cname(S.bDest)) + '</span></div>'
+      + '<div class="x4steprow"><div class="x4step"><button type="button" data-xui="bminus" aria-label="Fewer"' + (bu <= 1 ? ' disabled' : '') + '>−</button>'
+      + '<input class="x4input x4qty" data-x="bUnits" inputmode="numeric" value="' + esc(S.bUnits) + '" aria-label="How many NFTs">'
+      + '<button type="button" data-xui="bplus" aria-label="More"' + (bu >= MAX_UNITS ? ' disabled' : '') + '>+</button></div>'
+      + '<div class="x4quick">' + [1, 2, 5].map(n => '<button type="button" class="x4mini' + (bu === n ? ' on' : '') + '" data-xui="bset" data-x4n="' + n + '">' + n + '</button>').join('')
+      + '<button type="button" class="x4mini" data-xui="bset" data-x4n="' + Math.max(1, Math.min(MAX_UNITS, stock || MAX_UNITS)) + '">Max</button></div></div>'
+      + (!okU && S.bUnits !== '' ? '<p class="x4err">Choose 1 to ' + MAX_UNITS + ' NFTs per transaction.</p>' : '') + '</div>';
+    const dests = '<div class="x4field"><span class="x4lbl">Deliver on</span><div class="x4chains">'
+      + '<button type="button" class="x4chain' + (S.bDest === 'any' ? ' on' : '') + '" data-xui="bdest" data-x4chain="any" aria-pressed="' + (S.bDest === 'any') + '"><span>Any chain (random)</span><b>' + S.total.toString() + '</b></button>'
+      + [...S.spokes].sort((a, b) => chainRank(a.chain) - chainRank(b.chain)).map(s => '<button type="button" class="x4chain' + (S.bDest === s.chain ? ' on' : '') + '" data-xui="bdest" data-x4chain="' + esc(s.chain) + '" aria-pressed="' + (S.bDest === s.chain) + '">' + chainLogo(s.chain) + '<span>' + cname(s.chain) + '</span><b>' + s.units.toString() + '</b></button>').join('')
+      + '</div></div>';
+    const local = S.bDest === hubChain;
+    const rows = '<div class="x4q">'
+      + '<div class="x4qr big"><span>You pay</span><b>' + (cost != null ? fmtTok(cost) + ' ' + sym() : '—') + ' <i>on ' + cname(hubChain) + '</i></b></div>'
+      + '<div class="x4qr sub"><span>Price</span><b>' + (gross != null ? fmtTok(gross) + ' ' + sym() + ' per NFT' : '—') + ' <em>includes 10% buy fee</em></b></div>'
+      + '<div class="x4qr"><span>Your balance</span><b class="' + (insufficient ? 'bad' : '') + '">' + (who ? (S.bal != null ? fmtTok(S.bal) + ' ' + sym() : '…') : '—') + (insufficient ? ' <em class="bad">Not enough ' + sym() + '</em>' : '') + '</b></div>'
+      + '<div class="x4qr"><span>Max LayerZero fee</span><b>' + (local ? 'None <i>(same chain)</i>' : nat(hubChain, S.bFee)) + (local ? '' : ' <i>unused refunded</i>') + '</b></div>'
+      + '<div class="x4qr"><span>You receive</span><b>' + (okU ? plural(bu, 'random NFT') : '—') + ' <i>' + (S.bDest === 'any' ? 'on a random pool chain' : 'on ' + cname(S.bDest)) + '</i></b></div>'
+      + '<div class="x4qr"><span>Est. arrival</span><b>' + (local ? 'Instant' : 'About 1–5 minutes') + '</b></div>'
+      + '</div>';
+    let btns = '';
+    if (!who) btns = '<button type="button" class="x4btn" data-xui="connect">Connect wallet</button>';
+    else btns = (needApprove ? '<button type="button" class="x4btn" data-xact="approveTok"' + (S.busy ? ' disabled' : '') + '>Approve ' + sym() + '</button>' : '')
+      + (approved && !needApprove ? '<div class="x4approved">✓ ' + sym() + ' approved</div>' : '')
+      + '<button type="button" class="x4btn' + (needApprove ? ' x4btn-2' : '') + '" data-xact="buy"' + (S.busy || needApprove || !okU || insufficient ? ' disabled' : '') + '>' + (insufficient ? 'Insufficient ' + sym() + ' balance' : okU ? 'Buy ' + plural(bu, 'random NFT') : 'Buy') + '</button>';
+    return '<div class="x4pane">' + stepper + dests + rows + btns + '</div>';
+  };
+
+  const yoursHtml = () => {
+    const who = wallet.address;
+    const groups = refChains.map(r => ({ r, m: S.owned.get(r.chain) })).filter(g => g.m && g.m.size);
+    const total = groups.reduce((a, g) => a + countOf(g.m), 0);
+    let body = '';
+    if (!who) body = '<p class="x4sub">Connect your wallet to see your NFTs and token balance.</p>';
+    else if (S.ownedBusy && !groups.length) body = '<p class="x4sub"><span class="x4spin"></span> Loading your NFTs…</p>';
+    else if (!groups.length) body = '<p class="x4sub">You don\'t hold any ' + esc(colName) + ' on the swap chains yet.</p>';
+    else body = groups.map(g => '<div class="x4ygroup"><div class="x4yhead">' + chainLogo(g.r.chain) + '<span>' + cname(g.r.chain) + '</span><b>' + countOf(g.m) + '</b></div><div class="x4ystrip">'
+      + [...g.m!.keys()].sort((a, b) => a - b).slice(0, 40).map(id => '<button type="button" class="x4ytile" data-xui="ysell" data-x4chain="' + esc(g.r.chain) + '" data-x4id="' + id + '" title="Sell #' + id + '">' + thumb(g.r.chain, id) + '<span>#' + id + '</span></button>').join('')
+      + (g.m!.size > 40 ? '<span class="x4sub">+' + (g.m!.size - 40) + ' more</span>' : '') + '</div></div>').join('');
+    return '<section class="x4yours"><div class="x4gridhead"><h3>Your NFTs</h3>' + (who ? '<span class="x4count">' + total + ' owned · ' + (S.bal != null ? fmtTok(S.bal) : '…') + ' ' + sym() + '</span>' : '') + '</div>' + body + '</section>';
+  };
+
+  const draw = () => {
+    if (!S.loaded) { el.innerHTML = '<div class="x4"><div class="x4card x4loading"><span class="x4spin"></span> Loading 404 swap…</div></div>'; return; }
+    const act = document.activeElement as HTMLInputElement | null;
+    const focusKey = act && el.contains(act) ? (act.dataset?.x || '') : '';
+    const selS = focusKey && act ? act.selectionStart : null, selE = focusKey && act ? act.selectionEnd : null;
+    const manOpen = el.querySelector<HTMLDetailsElement>('.x4manual')?.open;
+    if (manOpen != null) S.manualOpen = manOpen;
     const owed = [...S.owed.entries()].filter(([, n]) => n > 0);
-    const destOpts = '<option value="any"' + (S.bDest === 'any' ? ' selected' : '') + '>Any chain (random)</option>' + S.spokes.map(s => '<option value="' + esc(s.chain) + '"' + (S.bDest === s.chain ? ' selected' : '') + '>' + cname(s.chain) + ' (' + s.units + ' in stock)</option>').join('');
-    const bu = Number(S.bUnits), needApprove = S.bCost != null && (S.allow ?? 0n) < S.bCost;
-    el.innerHTML = '<div class="swbox"><h3' + (S.img ? ' style="display:flex;align-items:center;gap:10px"' : '') + '>' + (S.img ? '<img src="' + esc(S.img) + '" alt="" width="40" height="40" style="object-fit:cover;border-radius:8px">' : '') + '404 swap</h3>'
-      + '<p class="small">Token <b>' + esc(S.symbol) + '</b> lives on <b>' + cname(hubChain) + '</b>' + (S.token ? ' (<span class="mono">' + esc(short(S.token)) + '</span>)' : '') + '. NFTs in the pool: ' + inv + ' · total ' + S.total + ' / ' + S.supply + '.'
-      + (who && S.bal != null ? ' Your balance: <b>' + ft(S.bal) + ' ' + esc(S.symbol) + '</b> on ' + cname(hubChain) + '.' : '') + '</p>'
-      + (owed.length ? '<p class="small">An NFT delivery to you failed and is waiting: ' + owed.map(([k, n]) => n + ' on ' + cname(k) + ' <button class="bbtn sm" data-xclaim="' + esc(k) + '">Claim</button>').join(' ') + '</p>' : '')
-      + '<h4>Sell NFTs for ' + esc(S.symbol) + '</h4>'
-      + '<label class="small">From chain <select data-x="sChain">' + refs.map(x => '<option value="' + esc(x.chain) + '"' + (x.chain === S.sChain ? ' selected' : '') + '>' + cname(x.chain) + '</option>').join('') + '</select></label> '
-      + '<label class="small">Token IDs <input data-x="sIds" placeholder="' + (r?.is1155 ? '12:3, 40' : '12, 40, 41') + '" value="' + esc(S.sIds) + '"></label>'
-      + '<p class="small">You get ' + (p && !p.err && p.units && net != null ? '<b>' + ft(net * BigInt(p.units)) + ' ' + esc(S.symbol) + '</b>' : 'tokensPerNFT − 15% each') + ' on <b>' + cname(hubChain) + '</b>, at your same address.'
-      + (r && r.chain !== hubChain ? ' LayerZero fee: <b>' + nat(r.chain, S.sFee) + '</b>. Tokens arrive in about 1–5 minutes.' : '') + (p?.err ? ' <span class="err">' + esc(p.err) + '</span>' : '') + '</p>'
-      + (S.sApproved === false ? '<button class="bbtn" data-xact="approveNft"' + (S.busy || !who ? ' disabled' : '') + '>Approve NFTs</button> ' : '')
-      + '<button class="bbtn go" data-xact="sell"' + (S.busy || !who || !p || !!p.err || !p.units || S.sApproved === false ? ' disabled' : '') + '>Sell</button>'
-      + '<h4>Buy random NFTs with ' + esc(S.symbol) + '</h4>'
-      + '<label class="small">How many <input data-x="bUnits" inputmode="numeric" value="' + esc(S.bUnits) + '" style="width:60px"></label> '
-      + '<label class="small">Deliver on <select data-x="bDest">' + destOpts + '</select></label>'
-      + '<p class="small">Cost: <b>' + (S.bCost != null ? ft(S.bCost) + ' ' + esc(S.symbol) : '-') + '</b> (tokensPerNFT + 10%) paid on ' + cname(hubChain) + '. LayerZero fee' + (S.bDest === 'any' ? ' (up to)' : '') + ': <b>' + nat(hubChain, S.bFee) + '</b>, unused part refunded. NFTs go to your same address on the delivery chain.</p>'
-      + (needApprove ? '<button class="bbtn" data-xact="approveTok"' + (S.busy || !who ? ' disabled' : '') + '>Approve ' + esc(S.symbol) + '</button> ' : '')
-      + '<button class="bbtn go" data-xact="buy"' + (S.busy || !who || needApprove || !(bu >= 1 && bu <= MAX_UNITS) ? ' disabled' : '') + '>Buy</button>'
-      + (S.msg ? '<p class="small">' + S.msg + '</p>' : '') + '<p class="small">Unaudited contracts. Buys are random; the delivery chain is your choice or random over the whole pool.</p></div>';
+    el.innerHTML = '<div class="x4">' + headerHtml() + balancesHtml()
+      + (owed.length ? '<div class="x4owed">An NFT delivery to you failed and is waiting: ' + owed.map(([k, n]) => n + ' on ' + cname(k) + ' <button type="button" class="x4mini" data-xclaim="' + esc(k) + '">Claim</button>').join(' ') + '</div>' : '')
+      + '<div class="x4card"><div class="x4tabs" role="tablist"><button type="button" role="tab" class="' + (S.tab === 'sell' ? 'on' : '') + '" data-xui="tab" data-x4tab="sell" aria-selected="' + (S.tab === 'sell') + '">Sell NFTs <i>NFT → ' + sym() + '</i></button>'
+      + '<button type="button" role="tab" class="' + (S.tab === 'buy' ? 'on' : '') + '" data-xui="tab" data-x4tab="buy" aria-selected="' + (S.tab === 'buy') + '">Buy NFTs <i>' + sym() + ' → NFT</i></button></div>'
+      + (S.tab === 'sell' ? sellHtml() : buyHtml())
+      + (S.msg ? '<p class="x4msg">' + S.msg + '</p>' : '')
+      + '</div>'
+      + yoursHtml()
+      + '<p class="x4foot">Unaudited contracts. Buys are random; the delivery chain is your choice or random over the whole pool. Tokens and NFTs arrive at your same address on the destination chain.</p>'
+      + '</div>';
+    hydrateThumbs(el);
+    if (focusKey) { const n = el.querySelector<HTMLInputElement>('[data-x="' + focusKey + '"]'); if (n) { n.focus(); try { if (selS != null) n.setSelectionRange(selS, selE); } catch {} } }
   };
   const run = async (label: string, f: () => Promise<string>) => {
     if (S.busy) return; S.busy = true; S.msg = esc(label) + '…'; draw();
     try { S.msg = await f(); } catch (e) { S.msg = '<span class="err">' + esc(friendly(e, hubChain)) + '</span>'; }
-    S.busy = false; await load();
+    S.busy = false; S.ownedFor = ''; await load();
   };
-  el.addEventListener('input', (e) => { const t = e.target as HTMLInputElement; const k = t?.dataset?.x; if (!k) return; (S as any)[k] = t.value; if (k !== 'sIds' && k !== 'bUnits') draw(); quote(); });
-  el.addEventListener('change', (e) => { const t = e.target as HTMLSelectElement; const k = t?.dataset?.x; if (!k) return; (S as any)[k] = t.value; quote(); });
-  el.addEventListener('click', (e) => {
+  const requote = () => { syncIds(); quote(); };
+  const setUnits = (n: number) => { S.bUnits = String(Math.max(1, Math.min(MAX_UNITS, Math.floor(n) || 1))); draw(); quote(); };
+
+  el.addEventListener('input', (e) => {
+    const t = e.target as HTMLInputElement; const k = t?.dataset?.x; if (!k) return;
+    if (k === 'sManual') { S.manual.set(S.sChain, t.value); S.manualOpen = true; syncIds(); quoteSoon(); return; }
+    (S as any)[k] = t.value; if (k !== 'bUnits') draw(); quoteSoon();
+  });
+  let qt: any = 0; const quoteSoon = () => { clearTimeout(qt); qt = setTimeout(quote, 250); };
+  el.addEventListener('toggle', (e) => { const d = e.target as HTMLDetailsElement; if (d?.classList?.contains('x4manual')) S.manualOpen = d.open; }, true);
+  el.addEventListener('click', async (e) => {
+    const u = (e.target as HTMLElement)?.closest?.('[data-xui]') as HTMLElement | null;
+    if (u) {
+      const a = u.dataset.xui;
+      if (a === 'connect') { (await import('./wallet')).openConnect(); return; }
+      if (a === 'copy') { try { await navigator.clipboard.writeText(u.dataset.x4addr || ''); u.classList.add('done'); setTimeout(() => u.classList.remove('done'), 1200); } catch {} return; }
+      if (a === 'tab') { S.tab = u.dataset.x4tab === 'buy' ? 'buy' : 'sell'; draw(); return; }
+      if (a === 'schain') { S.userChain = true; const k = u.dataset.x4chain || ''; if (ref(k) && k !== S.sChain) { S.sChain = k; S.tab = 'sell'; syncIds(); draw(); quote(); } return; }
+      if (a === 'pick') {
+        const id = Number(u.dataset.x4id); const m = pickedOfChain(S.sChain); const owned = S.owned.get(S.sChain);
+        if (m.has(id)) m.delete(id);
+        else { const amt = ref(S.sChain)?.is1155 ? (owned?.get(id) || 1) : 1; if (sellUnits() + amt > MAX_UNITS) { S.msg = '<span class="err">Max ' + MAX_UNITS + ' per transaction.</span>'; draw(); return; } m.set(id, amt); }
+        requote(); return;
+      }
+      if (a === 'all') {
+        const m = pickedOfChain(S.sChain); const owned = S.owned.get(S.sChain); m.clear(); let n = 0;
+        const is1155 = !!ref(S.sChain)?.is1155;
+        for (const id of [...(owned?.keys() || [])].sort((x, y) => x - y)) { const amt = is1155 ? (owned!.get(id) || 1) : 1; if (n + amt > MAX_UNITS) break; m.set(id, amt); n += amt; }
+        requote(); return;
+      }
+      if (a === 'clear') { pickedOfChain(S.sChain).clear(); S.manual.set(S.sChain, ''); requote(); return; }
+      if (a === 'bminus') { setUnits((Number(S.bUnits) || 1) - 1); return; }
+      if (a === 'bplus') { setUnits((Number(S.bUnits) || 1) + 1); return; }
+      if (a === 'bset') { setUnits(Number(u.dataset.x4n) || 1); return; }
+      if (a === 'bdest') { const k = u.dataset.x4chain || 'any'; if (k !== S.bDest) { S.bDest = k; draw(); quote(); } return; }
+      if (a === 'ysell') {
+        const k = u.dataset.x4chain || '', id = Number(u.dataset.x4id);
+        if (ref(k)) { S.userChain = true; S.sChain = k; S.tab = 'sell'; const m = pickedOfChain(k); const amt = ref(k)?.is1155 ? (S.owned.get(k)?.get(id) || 1) : 1; if (!m.has(id) && sellUnits() + amt <= MAX_UNITS) m.set(id, amt); syncIds(); draw(); quote(); el.querySelector('.x4card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+        return;
+      }
+      return;
+    }
     const t = (e.target as HTMLElement)?.closest?.('[data-xact],[data-xclaim]') as HTMLElement | null; if (!t) return;
     const claim = t.dataset.xclaim; if (claim) { const r = ref(claim); if (r) run('Claiming', async () => { const h = await send(r.chain, { address: r.vault, abi: XV, functionName: 'claimOwed', args: [me(), 20n] }); return 'Claimed.' + txLink(r.chain, h); }); return; }
     const a = t.dataset.xact; const r = ref(S.sChain);
     if (a === 'approveNft' && r) run('Approving', async () => { const h = await send(r.chain, { address: r.collection, abi: NFT, functionName: 'setApprovalForAll', args: [r.vault, true] }); return 'Approved.' + txLink(r.chain, h); });
     if (a === 'sell' && r) run('Selling', async () => {
-      const p = parseIds(S.sIds, r.is1155); if (p.err || !p.units) throw new Error(p.err || 'Enter token IDs.');
+      const p = parseIds(S.sIds, r.is1155); if (p.err || !p.units) throw new Error(p.err || 'Select the NFTs to sell.');
       const fee = await readClient(r.chain).readContract({ address: r.vault, abi: XV, functionName: 'quoteSell', args: [BigInt(p.units)] }) as bigint;
       const h = await send(r.chain, { address: r.vault, abi: XV, functionName: 'sell', args: [p.ids, p.amounts, me()], value: fee * 105n / 100n });
-      S.sIds = '';
+      S.sIds = ''; S.picked.clear(); S.manual.clear();
       return 'Sold. ' + (r.chain === hubChain ? 'Tokens received.' : 'Tokens arrive on ' + cname(hubChain) + ' in about 1–5 minutes.' + lzLink(h)) + txLink(r.chain, h);
     });
     if (a === 'approveTok' && S.token && S.bCost != null) { const tok = S.token, amt = S.bCost; run('Approving', async () => { const h = await send(hubChain, { address: tok, abi: ERC20, functionName: 'approve', args: [hub, amt] }); return 'Approved.' + txLink(hubChain, h); }); }
@@ -222,6 +454,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       return 'Bought. ' + (local ? 'NFTs received.' : 'NFTs arrive in about 1–5 minutes.' + lzLink(h)) + txLink(hubChain, h);
     });
   });
+  onWallet(() => { if (el.isConnected) { S.ownedFor = ''; load(); } });
   draw(); load();
 }
 
