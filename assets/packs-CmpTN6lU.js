@@ -1,0 +1,1 @@
+export{s as myPacksPage}from"./packs-yooJXibk.js";

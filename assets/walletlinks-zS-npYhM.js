@@ -1,1 +1,0 @@
-export{R as profileWallets}from"./wallet-C5sbyVxU.js";
