@@ -257,6 +257,44 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
   };
   const sellUnits = () => { const r = ref(S.sChain); const p = r ? parseIds(S.sIds, r.is1155) : null; return p && !p.err ? p.units : 0; };
 
+  // ---- stale selection guard ----
+  // Drop ids from the cached "your NFTs" list for a chain (or lower ERC-1155 copies by `sold`), so the picker and the
+  // Your NFTs gallery stop showing them right away instead of waiting for the indexer cache.
+  const forgetOwned = (k: string, ids: bigint[], amounts: bigint[], sold: boolean) => {
+    const m = S.owned.get(k); if (!m) return;
+    ids.forEach((b, i) => {
+      const id = Number(b); const have = m.get(id); if (have == null) return;
+      const left = sold && ref(k)?.is1155 ? have - Number(amounts[i] ?? 1n) : 0;
+      if (left > 0) m.set(id, left); else m.delete(id);
+    });
+  };
+  // Remove ids from the sell selection of chain k (picked thumbnails + manually typed ids) and re-sync S.sIds.
+  const unselect = (k: string, ids: bigint[]) => {
+    const gone = new Set(ids.map(Number)); const pk = pickedOfChain(k);
+    for (const id of gone) pk.delete(id);
+    const man = S.manual.get(k) || '';
+    if (man.trim()) S.manual.set(k, man.split(/[\s,]+/).filter(Boolean).filter(part => { const m = /^(\d+)/.exec(part); return !m || !gone.has(Number(m[1])); }).join(', '));
+    if (k === S.sChain) syncIds();
+  };
+  /** Right before sell: make sure the wallet still owns every selected id on-chain. Throws a plain-English error if not. */
+  const checkStillOwned = async (r: XRef, p: { ids: bigint[]; amounts: bigint[] }) => {
+    const held = await ownedOnChain(r.chain, r.collection, r.is1155, me(), p.ids);
+    if (!held) return; // RPC read failed: let the simulation / contract decide
+    const stale = p.ids.filter((id, i) => (held.get(id.toString()) ?? 0) < (r.is1155 ? Number(p.amounts[i] ?? 1n) : 1));
+    if (!stale.length) return;
+    const gone = stale.filter(id => (held.get(id.toString()) ?? 0) === 0);
+    forgetOwned(r.chain, gone, [], false);
+    if (r.is1155) { const m = S.owned.get(r.chain); for (const id of stale) { const n = held.get(id.toString()) ?? 0; if (m && n > 0) m.set(Number(id), n); } }
+    unselect(r.chain, stale);
+    draw();
+    const names = stale.map(id => '#' + id).join(', ');
+    const left = parseIds(S.sIds, r.is1155);
+    if (!left.units || left.err) throw Object.assign(new Error('Selected NFT(s) are no longer in your wallet. Pick again.'), { kind: 'stale' });
+    throw Object.assign(new Error(stale.length === 1
+      ? 'NFT ' + names + ' is no longer in your wallet (already sold or transferred). Removed from selection — click Sell again to continue.'
+      : 'NFT ' + names + ' are no longer in your wallet (already sold or transferred). Removed from selection — click Sell again to continue.'), { kind: 'stale' });
+  };
+
   // ---- rendering ----
   const sym = () => esc(S.symbol);
   const fmtTok = (v: bigint | null | undefined) => v == null ? '—' : ft(v, 2);
@@ -481,8 +519,10 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     if (a === 'approveNft' && r) run('Approving', async () => { const h = await send(r.chain, { address: r.collection, abi: NFT, functionName: 'setApprovalForAll', args: [r.vault, true] }); return 'Approved.' + txLink(r.chain, h); });
     if (a === 'sell' && r) run('Selling', async () => {
       const p = parseIds(S.sIds, r.is1155); if (p.err || !p.units) throw new Error(p.err || 'Select the NFTs to sell.');
+      await checkStillOwned(r, p);
       const fee = await readClient(r.chain).readContract({ address: r.vault, abi: XV, functionName: 'quoteSell', args: [BigInt(p.units)] }) as bigint;
       const h = await send(r.chain, { address: r.vault, abi: XV, functionName: 'sell', args: [p.ids, p.amounts, me()], value: fee * 105n / 100n });
+      forgetOwned(r.chain, p.ids, p.amounts, true);
       S.sIds = ''; S.picked.clear(); S.manual.clear();
       return 'Sold. ' + (r.chain === hubChain ? 'Tokens received.' : 'Tokens arrive on ' + cname(hubChain) + ' in about 1–5 minutes.' + lzLink(h)) + txLink(r.chain, h);
     });
@@ -525,15 +565,26 @@ async function founderOwned(k: string, collection: Hex, is1155: boolean, supply:
     if (ins.insightOn(k)) for (let p = 0; p < 8; p++) { const { nfts, more } = await ins.ownedNfts(k, who, p, 100); for (const n of nfts) if (lc(n.contract) === lc(collection) && /^\d+$/.test(n.id)) s.add(+n.id); if (!more) break; }
   } catch {}
   const pc = readClient(k);
+  const insight = new Set(s); // Insight can lag behind the chain (e.g. right after a sell), so its ids are confirmed on-chain below.
+  const unverified = new Set<number>(); // Insight ids whose on-chain check could not run (RPC error): kept as a fallback.
   if (!is1155) {
     const hi = Math.min(Math.max(supply || 0, 0), 20_000);
-    for (let a = 1; a <= hi; a += 250) {
-      const ids = Array.from({ length: Math.min(250, hi - a + 1) }, (_, j) => a + j);
+    const checked = new Set<number>();
+    const scan = async (ids: number[]) => {
       try {
         const res = await bulkClient(k).multicall({ multicallAddress: MC3, contracts: ids.map(id => ({ address: collection, abi: ERC721O, functionName: 'ownerOf', args: [BigInt(id)] })), allowFailure: true } as any);
-        res.forEach((r: any, j: number) => { if (r?.status === 'success' && lc(String(r.result)) === lc(who)) s.add(ids[j]); });
+        ids.forEach((id, j) => {
+          const r: any = res?.[j];
+          if (r?.status === 'success') { checked.add(id); if (lc(String(r.result)) === lc(who)) s.add(id); else s.delete(id); }
+          else if (isRevert(r?.error)) { checked.add(id); s.delete(id); } // ownerOf reverts for burned / nonexistent tokens
+        });
       } catch {}
-    }
+    };
+    for (let a = 1; a <= hi; a += 250) await scan(Array.from({ length: Math.min(250, hi - a + 1) }, (_, j) => a + j));
+    const rest = [...insight].filter(id => !checked.has(id) && (id < 1 || id > hi));
+    for (let i = 0; i < rest.length; i += 250) await scan(rest.slice(i, i + 250));
+    for (const id of insight) if (!checked.has(id)) unverified.add(id);
+    for (const id of unverified) s.add(id);
     [...s].sort((a, b) => a - b).forEach(id => out.set(id, 1));
     return out;
   }
@@ -545,9 +596,39 @@ async function founderOwned(k: string, collection: Hex, is1155: boolean, supply:
     try {
       const r = await pc.readContract({ address: collection, abi: ERC1155B, functionName: 'balanceOfBatch', args: [part.map(() => who), part.map(n => BigInt(n))] }) as bigint[];
       (r || []).forEach((b, j) => { if (b > 0n) out.set(part[j], Number(b)); });
-    } catch {}
+    } catch { for (const id of part) if (insight.has(id)) out.set(id, 1); }
   }
   return out;
+}
+/** True when a failed contract read reverted on-chain (as opposed to an RPC / network error). */
+function isRevert(e: any): boolean {
+  for (let c = e, i = 0; c && i < 8; c = c.cause, i++) if (/ContractFunctionRevertedError|ContractFunctionZeroDataError/.test(String(c.name)) || /reverted/i.test(String(c.shortMessage || ''))) return true;
+  return false;
+}
+/**
+ * On-chain ownership of specific ids for `who` on chain `k`.
+ * Returns id -> copies held (0 = not owned), or null if the RPC read itself failed (caller should not block on that).
+ */
+async function ownedOnChain(k: string, collection: Hex, is1155: boolean, who: Hex, ids: bigint[]): Promise<Map<string, number> | null> {
+  const out = new Map<string, number>();
+  if (!ids.length) return out;
+  try {
+    if (is1155) {
+      const r = await readClient(k).readContract({ address: collection, abi: ERC1155B, functionName: 'balanceOfBatch', args: [ids.map(() => who), ids] }) as bigint[];
+      if (!Array.isArray(r) || r.length !== ids.length) return null;
+      ids.forEach((id, i) => out.set(id.toString(), Number(r[i])));
+      return out;
+    }
+    const res = await bulkClient(k).multicall({ multicallAddress: MC3, contracts: ids.map(id => ({ address: collection, abi: ERC721O, functionName: 'ownerOf', args: [id] })), allowFailure: true } as any);
+    if (!Array.isArray(res) || res.length !== ids.length) return null;
+    for (let i = 0; i < ids.length; i++) {
+      const r: any = res[i];
+      if (r?.status === 'success') out.set(ids[i].toString(), lc(String(r.result)) === lc(who) ? 1 : 0);
+      else if (isRevert(r?.error)) out.set(ids[i].toString(), 0);
+      else return null; // RPC hiccup on this call: don't block the sale
+    }
+    return out;
+  } catch { return null; }
 }
 const MC3 = '0xcA11bde05977b3631167028862bE2a173976CA11' as Hex;
 const ERC721O = parseAbi(['function ownerOf(uint256) view returns (address)']);
@@ -753,6 +834,8 @@ export function mountXFounder(slot: HTMLElement | null, deps: Dep[] | null | und
             const fee = await readClient(d.chain).readContract({ address: r.vault!, abi: XV, functionName: 'quoteFounderDeposit', args: [BigInt(d.units)] }) as bigint;
             d.lz = fee;
             d.tx = await send(d.chain, { address: r.vault!, abi: XV, functionName: 'founderDeposit', args: [d.ids, d.amounts], value: fee > 0n ? fee * 105n / 100n : 0n });
+            // Drop deposited NFTs from this chain's picker right away (the indexer can lag behind the chain).
+            if (r.owned) d.ids.forEach((b, i) => { const id = Number(b); const have = r.owned!.get(id); if (have == null) return; const left = r.is1155 ? have - Number(d.amounts[i] ?? 1n) : 0; if (left > 0) r.owned!.set(id, left); else { r.owned!.delete(id); r.picked.delete(id); } });
           }
           d.st = 'done';
         } catch (e) { d.st = 'failed'; d.note = rejected(e) ? 'Rejected in wallet. Press Deposit again to continue.' : friendly(e, d.chain); break; }

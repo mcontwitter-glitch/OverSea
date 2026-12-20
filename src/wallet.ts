@@ -304,12 +304,28 @@ const REVERTS: Record<string, string> = {
   '0x64a0ae92': "The recipient is a contract that can't receive NFTs.",
   '0xd1a57ed6': "The recipient is a contract that can't receive NFTs.",
   '0x59c896be': "This wallet doesn't own (or isn't approved for) this NFT anymore.",
-  '0x177e802f': "This wallet doesn't own (or isn't approved for) this NFT anymore.",
-  '0x64283d7b': "This wallet doesn't own this NFT anymore.",
+  '0x177e802f': 'NFT approval is missing — click Approve NFTs first.', // ERC721InsufficientApproval
+  '0x64283d7b': 'One of the selected NFTs is no longer in your wallet — refresh and try again.', // ERC721IncorrectOwner
+  '0x7e273289': 'One of the selected NFT IDs does not exist on this chain.', // ERC721NonexistentToken
+  '0xae70c0b4': 'One of the selected NFTs is already in the 404 swap pool (already sold or deposited) — refresh and pick again.', // AlreadyInVault(uint256)
+  '0x4f3ec0d3': 'LayerZero fee changed — try again to refresh the quote.', // LZ_InsufficientFee
 };
-function revertReason(e: any): string | null {
-  for (let c = e, i = 0; c && i < 8; c = c.cause, i++) { const d = typeof c.data === 'string' ? c.data : typeof c.data?.data === 'string' ? c.data.data : null; if (d && /^0x[0-9a-f]{8}/i.test(d)) { const r = REVERTS[d.slice(0, 10).toLowerCase()]; if (r) return r; } }
+// 4-byte selector of a custom-error revert, from the revert data or from viem's "reverted with the following signature:\n0x…" text.
+function revertSelector(e: any): string | null {
+  for (let c = e, i = 0; c && i < 8; c = c.cause ?? c.error, i++) {
+    const d = typeof c.data === 'string' ? c.data : typeof c.data?.data === 'string' ? c.data.data : null;
+    if (d && /^0x[0-9a-f]{8}/i.test(d)) return d.slice(0, 10).toLowerCase();
+    if (typeof c.signature === 'string' && /^0x[0-9a-f]{8}$/i.test(c.signature)) return c.signature.toLowerCase();
+  }
+  for (let c = e, i = 0; c && i < 8; c = c.cause ?? c.error, i++) {
+    const m = /reverted with the following signature:\s*(0x[0-9a-f]{8})/i.exec(String(c.shortMessage || '') + '\n' + String(c.message || ''));
+    if (m) return m[1].toLowerCase();
+  }
   return null;
+}
+function revertReason(e: any): string | null {
+  const sel = revertSelector(e);
+  return sel ? REVERTS[sel] || null : null;
 }
 export function friendly(e: any, chainKey?: string): string {
   try { console.error('[MultiSea]', e); } catch {}
@@ -328,6 +344,8 @@ export function friendly(e: any, chainKey?: string): string {
   if (/insufficient funds|exceeds balance/i.test(m)) return 'Insufficient funds for price + gas on this chain.';
   if (e?.kind === 'wrong-chain' || /chain mismatch|does not match the target chain/i.test(m)) return 'Wrong network. Switch your wallet to the listing’s chain and try again.';
   if (e?.kind === 'stale') return m;
+  // Unknown custom error: keep the 4-byte selector (viem puts it on the next line) so it can be looked up.
+  { const sel = revertSelector(e); if (sel && /reverted with the following signature:/i.test(m)) return m.split('\n')[0].trim() + ' ' + sel; }
   return m.split('\n')[0].replace(/\s*(Request body|URL|Raw Call Arguments|Contract Call|Docs|Version):.*$/s, '').slice(0, 200);
 }
 
