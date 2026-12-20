@@ -3,7 +3,7 @@
 // currency from the order) and bridge (escrow/vault lock or mirror burn on one chain paired with the release or mirror mint
 // of the same id on another chain). Escrow copies minted straight into escrow are not user events and are dropped.
 export type Raw = { chain: string; contract: string; id: number; from: string; to: string; tx: string; log: number; block: number; ts: number; sale?: { price: number; currency: string } | null };
-export type Row = { type: 'mint' | 'sent' | 'sale' | 'bridge'; chain: string; chain2?: string; dir?: 'in' | 'out'; id: number; from: string; to: string; tx: string; ts: number; price?: number; currency?: string; tx2?: string };
+export type Row = { type: 'mint' | 'sent' | 'sale' | 'bridge' | 'xbuy' | 'xsell'; chain: string; chain2?: string; dir?: 'in' | 'out'; id: number; from: string; to: string; tx: string; ts: number; price?: number; currency?: string; tx2?: string };
 export type Kv = { get(k: string): Promise<any>; put(k: string, v: any): Promise<void> };
 type ChainCfg = { chainId: number; rpc: string; rpcs?: string[]; native?: string; name?: string };
 
@@ -152,4 +152,19 @@ export function applyLegs(rows: Row[], legs: Record<string, Leg>): Row[] {
     if (r.dir === 'out') return { ...r, dir: undefined, chain2: l.peer, tx2: l.peerTx || undefined };
     return { ...r, dir: undefined, chain: l.peer, chain2: r.chain, from: '', tx: l.peerTx || r.tx, tx2: l.peerTx ? r.tx : undefined, ts: l.ts || r.ts };
   }).sort((a, b) => b.ts - a.ts);
+}
+
+/** 404 swap pools (cross-chain swap vaults and single-chain swap escrows), keyed "<chain>:<lowercase address>". */
+export const swapPoolSet = (refs: { chain: string; address: string }[]) => new Set(refs.filter(r => r && r.chain && r.address).map(r => `${r.chain}:${lc(r.address)}`));
+/** Label NFT movements through a 404 swap pool: pool -> holder is a 404 Buy (the swap delivered the NFT to the buyer),
+ *  holder -> pool is a 404 Sell (the holder swapped the NFT into the pool). Other rows are returned unchanged. */
+export function markSwaps(rows: Row[], pools: Set<string>): Row[] {
+  if (!pools.size) return rows;
+  return rows.map(r => {
+    if (r.type === 'bridge') return r;
+    const fromPool = pools.has(`${r.chain}:${lc(r.from)}`), toPool = pools.has(`${r.chain}:${lc(r.to)}`);
+    if (fromPool && !toPool && r.to !== ZERO) return { ...r, type: 'xbuy' };
+    if (toPool && !fromPool && r.from !== ZERO) return { ...r, type: 'xsell' };
+    return r;
+  });
 }

@@ -31,7 +31,7 @@ import { resolveProfiles } from './walletlinks';
 // EVM addresses link to their profile (/u/<address>); other addresses stay plain text. The name inside still paints (names.ts).
 const addrLink = (a?: string | null) => (a && /^0x[0-9a-fA-F]{40}$/.test(a) && !/^0x0{40}$/.test(a) ? `<a class="ulink" href="/u/${a.toLowerCase()}">${addrHtml(a)}</a>` : addrHtml(a));
 import { collectionTransfers, insightOn } from './insight';
-import { makeRpc, rpcTransfers, annotateSales, assemble, escrowSet, unpairedBridges, applyLegs, type Raw, type Row, type Kv, type Leg } from './activitycore';
+import { makeRpc, rpcTransfers, annotateSales, assemble, escrowSet, unpairedBridges, applyLegs, markSwaps, swapPoolSet, type Raw, type Row, type Kv, type Leg } from './activitycore';
 const perf: Record<string, number> = ((window as any).__msPerf ??= {}); const t0 = performance.now();
 
 type Chain = { name: string; chainId: number; native: string; openseaSlug: string | null; openseaLinkSlug?: string; explorer: string; note?: string };
@@ -231,6 +231,9 @@ async function dynBoot() {
   bridgeOffFor(COL.slug).then(o => { if (o) { dynBridgeOff = true; if (st.tab === 'bridge') st.tab = 'items'; render(); } });
 }
 let activity: Row[] = []; let activityLoaded = false; let activityState: 'loading' | 'ok' | 'error' = 'loading';
+// 404 swap pools of this collection ("<chain>:<vault/escrow>"). Activity rows into / out of them are labelled 404 Sell / 404 Buy.
+let swapPools = new Set<string>();
+function addSwapPools(refs: { chain: string; address: string }[]) { for (const k of swapPoolSet(refs)) swapPools.add(k); activity = markSwaps(activity, swapPools); }
 let activityMore = false; // browser fallback or LayerZero legs still running after the first paint
 // Activity: live on-chain events only (mint, sent, sale, bridged) on every chain the collection is on. The API returns
 // precomputed transfers with sale prices (GET /activity/<slug>, KV + SWR; includes Robinhood via Blockscout on the Worker).
@@ -257,7 +260,7 @@ async function loadActivity() {
     const v = await r.json(); raw = v.raw || []; todo = [...(v.browser || []), ...(v.failed || [])];
   } catch (e: any) { console.warn('[activity api]', e?.message); todo = COL.deployments.map(d => d.chain); }
   if (raw.length) {
-    activity = assemble(raw, esc);
+    activity = markSwaps(assemble(raw, esc), swapPools);
     activityMore = !!(todo.length);
     paintActivity('ok');
   }
@@ -271,7 +274,7 @@ async function loadActivity() {
           : await rpcTransfers(R, actKv, d.chain, d.address);
         await annotateSales(R, actKv, CFG.chains as any, d.chain, rows, esc).catch(() => {});
         raw.push(...rows); ok++;
-        activity = assemble(raw, esc);
+        activity = markSwaps(assemble(raw, esc), swapPools);
         if (st.tab === 'activity') paintActivity('ok');
       } catch (e: any) { console.warn('[activity]', d.chain, e?.message); }
     }));
@@ -287,7 +290,7 @@ async function loadActivity() {
         const r = await fetch(`${API}/activity/lz?txs=${need.slice(i, i + 40).join(',')}`, { signal: AbortSignal.timeout(30_000) }); if (!r.ok) break;
         const j = await r.json(); for (const [tx, l] of Object.entries(j.legs || {}) as [string, Leg][]) { legs[tx] = l; if (l?.peerTx && (l.peer !== 'solana' || l.ts)) await actKv.put('lz1:' + tx, l); }
       }
-      activity = applyLegs(activity, legs);
+      activity = markSwaps(applyLegs(activity, legs), swapPools);
     } catch (e: any) { console.warn('[activity lz]', e?.message); }
   }
   activityMore = false;
@@ -350,9 +353,9 @@ if (btcAny(COL.deployments)) import('./btcbridgeui').then(u => u.liveGateway(COL
 // NFT <-> token swap escrow (config/swapescrow.json + src/swapescrow.ts). The Token tab appears only when a factory is configured for
 // one of this collection's chains AND factory.escrowOf(collection) is set there. Nothing is imported or fetched otherwise.
 let swapRefs: import('./swapescrow').EscrowRef[] = []; let tokenEl: HTMLElement | null = null;
-if (swapAny(COL.deployments)) import('./swapescrow').then(s => s.findEscrows(COL.deployments)).then(r => { if (r?.length) { swapRefs = r; render(); } }).catch(() => {});
+if (swapAny(COL.deployments)) import('./swapescrow').then(s => s.findEscrows(COL.deployments)).then(r => { if (r?.length) { swapRefs = r; addSwapPools(r.map(x => ({ chain: x.chain, address: x.escrow }))); render(); } }).catch(() => {});
 let xRefs: import('./xswap').XRef[] = [];
-if (xAny(COL.deployments)) import('./xswap').then(s => s.findXRefs(COL.deployments)).then(r => { if (r?.length) { xRefs = r; tokenEl = null; render(); } }).catch(() => {});
+if (xAny(COL.deployments)) import('./xswap').then(s => s.findXRefs(COL.deployments)).then(r => { if (r?.length) { xRefs = r; tokenEl = null; addSwapPools(r.map(x => ({ chain: x.chain, address: x.vault }))); render(); } }).catch(() => {});
 const swapOwnedHint = (chain: string, owner: string): number[] => { const o = owner.toLowerCase();
   return Object.entries(owners).filter(([id, l]) => +id >= 0 && l && [l, ...(l.also || [])].some(x => x?.chain === chain && String(x.owner || '').toLowerCase() === o)).map(([id]) => +id); };
 let soonOn = false;
@@ -632,11 +635,11 @@ function activityView() {
   const byId = new Map(items.map(i => [i.id, i]));
   const cn = (k: string) => (k === 'solana' ? 'Solana' : esc(chains[k]?.name || k));
   const txUrl = (k: string, h: string) => (k === 'solana' ? `https://solscan.io/tx/${h}` : chains[k]?.explorer ? `${chains[k].explorer}/tx/${h}` : '');
-  const label = (a: Row) => a.type === 'sale' ? 'Sale' : a.type === 'mint' ? 'Mint' : a.type === 'bridge' ? 'Bridged' : 'Sent';
+  const label = (a: Row) => a.type === 'sale' ? 'Sale' : a.type === 'mint' ? 'Mint' : a.type === 'bridge' ? 'Bridged' : a.type === 'xbuy' ? '404 Buy' : a.type === 'xsell' ? '404 Sell' : 'Sent';
   const route = (a: Row) => a.type !== 'bridge' ? '' : `<small class="mut">${a.dir === 'out' ? `from ${cn(a.chain)}` : a.dir === 'in' ? `to ${cn(a.chain2!)}` : `${cn(a.chain)} → ${cn(a.chain2!)}`}</small>`;
   return `<div class="act"><div class="acth"><span>Event</span><span>Item</span><span>Price</span><span>From</span><span>To</span><span>Time</span></div>
    ${activityMore ? '<div class="actmore">Loading more chains…</div>' : ''}
-   ${rows.slice(0, 200).map(a => { const it = byId.get(a.id); const u = txUrl(a.chain, a.tx), u2 = a.tx2 && a.chain2 ? txUrl(a.chain2, a.tx2) : ''; return `<div class="actr"><span class="ev">${logo(a.chain)}<b class="t-${a.type}">${label(a)}</b>${route(a)}</span>
+   ${rows.slice(0, 200).map(a => { const it = byId.get(a.id); const u = txUrl(a.chain, a.tx), u2 = a.tx2 && a.chain2 ? txUrl(a.chain2, a.tx2) : ''; return `<div class="actr${a.type === 'xbuy' ? ' xsw xbuy' : a.type === 'xsell' ? ' xsw xsell' : ''}"><span class="ev">${logo(a.chain)}<b class="t-${a.type}">${label(a)}</b>${route(a)}</span>
      <span class="ai" data-id="${a.id}">${it ? (isOrd(it.id) ? ordKit!.ordThumb(ordById.get(it.id)!.iid, '').replace('<img', '<img width="40" height="40"') : thumb(it, false, 40)) : ''}<span>${nftNameHtml(it?.name, a.id)}</span></span>
      <span>${a.type === 'sale' && a.price != null ? `${fmt(a.price)} ${esc(String(a.currency || '').startsWith('0x') ? short(a.currency) : a.currency)}` : '-'}</span><span>${addrLink(a.from)}</span><span>${addrLink(a.to)}</span>
      <span>${u ? `<a href="${u}" target="_blank" rel="noopener" title="${cn(a.chain)} transaction">${ago(a.ts)} ↗</a>` : ago(a.ts)}${u2 ? ` <a class="small mut" href="${u2}" target="_blank" rel="noopener" title="${cn(a.chain2!)} transaction">${cn(a.chain2!)} ↗</a>` : ''}</span></div>`; }).join('') || `<div class="empty">${activityState === 'loading' ? 'Loading on-chain activity…' : activityState === 'error' ? "Couldn't load activity. Try again in a minute." : 'No activity found'}</div>`}</div>`;
