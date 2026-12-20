@@ -318,7 +318,7 @@ export function friendly(e: any, chainKey?: string): string {
   if (e?.name === 'AbortError') return API_DOWN_MSG;
   const m = String(e?.shortMessage || e?.details || e?.message || e);
   const full = m + ' ' + String(e?.message || '') + ' ' + String(e?.details || '');
-  if (/insufficient funds|exceeds balance|not enough balance/i.test(full)) return 'Insufficient funds for price + gas on this chain.';
+  if (/insufficient funds|exceeds (the )?balance|not enough balance/i.test(full)) return 'Insufficient funds for price + gas on this chain.';
   if (!(e?.code === 4001) && !/user rejected|denied/i.test(full) && (RPC_FAIL.test(full) || e?.name === 'HttpRequestError' || e?.name === 'TimeoutError' || /ContractFunctionExecutionError/.test(String(e?.name)) && RPC_FAIL.test(String(e?.cause?.message || e?.cause?.shortMessage || '')))) {
     const n = (chainKey && chains[chainKey]?.name) || chainOfErr(e, full); return `Couldn't reach the ${n || 'blockchain'} network. Please try again in a moment.`;
   }

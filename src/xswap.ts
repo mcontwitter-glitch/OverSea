@@ -44,6 +44,22 @@ const isAddr = (a: string) => /^0x[0-9a-fA-F]{40}$/.test(a);
 const chainOfEid = (eid: number) => Object.keys(X_EIDS).find(k => X_EIDS[k] === eid) || '';
 const ft = (v: bigint | null | undefined, max = 2) => v == null ? '-' : Number(formatUnits(v, 18)).toLocaleString(undefined, { maximumFractionDigits: max });
 const nat = (k: string, v: bigint | null | undefined) => v == null ? '-' : Number(formatUnits(v, 18)).toPrecision(4) + ' ' + (chains[k]?.native || '');
+// Native-coin check (gas + LayerZero fee). Wallets such as Rabby report a tx the account can't pay for as a vague
+// "RPC Request failed", which reads like a network outage, so check the balance ourselves and say what is missing.
+const GAS_UNITS = 700_000n; // a cross-chain buy/sell uses ~450-470k gas; leaves room for the estimate + price drift
+const natAmt = (v: bigint) => { const n = Number(formatUnits(v, 18)); return n > 0 && n < 0.0001 ? n.toPrecision(2) : n.toLocaleString(undefined, { maximumFractionDigits: 5 }); };
+const nativeSym = (k: string) => chains[k]?.native || 'ETH';
+async function nativeShort(k: string, who: Hex, value: bigint): Promise<{ bal: bigint; need: bigint } | null> {
+  const pc = readClient(k);
+  const [bal, gp] = await Promise.all([pc.getBalance({ address: who }).catch(() => null), pc.getGasPrice().catch(() => 0n)]);
+  if (bal == null) return null; // RPC hiccup: don't block, the simulation / wallet will report it
+  const need = value + GAS_UNITS * gp;
+  return bal < need ? { bal, need } : null;
+}
+function shortMsg(k: string, value: bigint, s: { bal: bigint; need: bigint }): string {
+  const sym = nativeSym(k);
+  return 'Not enough ' + sym + ' on ' + chains[k]?.name + ' — need ~' + natAmt(s.need) + ' ' + sym + ' for ' + (value > 0n ? 'LayerZero fee + gas' : 'gas') + ', you have ' + natAmt(s.bal) + ' ' + sym + '.';
+}
 const lzLink = (h: string) => ' <a href="https://layerzeroscan.com/tx/' + esc(h) + '" target="_blank" rel="noopener">LayerZero Scan ↗</a>';
 const txLink = (k: string, h: string) => chains[k]?.explorer ? ' <a href="' + esc(chains[k].explorer) + '/tx/' + esc(h) + '" target="_blank" rel="noopener">Tx ↗</a>' : '';
 const cname = (k: string) => esc(chains[k]?.name || k);
@@ -52,6 +68,9 @@ function me(): Hex { const a = wallet.address as Hex | undefined; if (!a || !wal
 async function send(k: string, req: { address: Hex; abi: any; functionName: string; args?: any[]; value?: bigint }): Promise<Hex> {
   const account = me(); await ensureChain(k);
   const pc = readClient(k);
+  const value = req.value ?? 0n;
+  const low = await nativeShort(k, account, value);
+  if (low) throw Object.assign(new Error(shortMsg(k, value, low)), { kind: 'stale' });
   await pc.simulateContract({ ...req, account } as any);
   let gas: bigint | undefined;
   try { gas = (await pc.estimateContractGas({ ...req, account } as any)) * 13n / 10n; } catch {}
@@ -120,6 +139,26 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     // UI-only state (the swap itself still reads sIds / bUnits / bDest / sChain above).
     tab: 'sell' as 'sell' | 'buy', picked: new Map<string, Map<number, number>>(), manual: new Map<string, string>(), manualOpen: false, userChain: false,
     owned: new Map<string, Map<number, number> | null>(), ownedFor: '', ownedBusy: false,
+    // Native coin (ETH / BNB / APE) the wallet holds on each swap chain, and that chain's gas price.
+    nativeBal: new Map<string, bigint | null>(), gasPrice: new Map<string, bigint>(),
+  };
+  /** UI check: the shortfall message when the wallet can't pay `value` + gas on chain k (null = fine / unknown). */
+  const nativeWarn = (k: string, value: bigint | null): { msg: string; label: string } | null => {
+    if (!wallet.address || value == null) return null;
+    const bal = S.nativeBal.get(k); if (bal == null) return null;
+    const need = value + GAS_UNITS * (S.gasPrice.get(k) ?? 0n);
+    if (bal >= need) return null;
+    return { msg: shortMsg(k, value, { bal, need }), label: 'Not enough ' + nativeSym(k) + ' on ' + (chains[k]?.name || k) };
+  };
+  const warnHtml = (w: { msg: string } | null) => w ? '<p class="x4err x4nativewarn" role="alert">' + esc(w.msg) + '</p>' : '';
+  const loadNative = async () => {
+    const who = wallet.address as Hex | undefined;
+    if (!who) { S.nativeBal.clear(); return; }
+    await Promise.all([...new Set(refs.map(r => r.chain))].map(async k => {
+      const pc = readClient(k);
+      const [b, g] = await Promise.all([pc.getBalance({ address: who }).catch(() => null), pc.getGasPrice().catch(() => null)]);
+      S.nativeBal.set(k, b); if (g != null) S.gasPrice.set(k, g);
+    }));
   };
   const ref = (k: string) => refs.find(r => r.chain === k);
   const chainRank = (k: string) => { const i = ORDER.indexOf(k); return i < 0 ? 99 : i; };
@@ -199,6 +238,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
           : await pc.readContract({ address: hub, abi: XH, functionName: 'quoteBuy', args: [X_EIDS[S.bDest], BigInt(u)] }) as bigint;
       }
     } catch {}
+    await loadNative();
     if (my === qn) draw();
   };
 
@@ -304,12 +344,14 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       + '<div class="x4qr"><span>Est. arrival</span><b>' + (cross ? 'About 1–5 minutes' : 'Instant') + '</b></div>'
       + '</div>';
     const err = p?.err ? '<p class="x4err">' + esc(p.err) + '</p>' : '';
+    const sLow = cross && units && S.sFee != null ? nativeWarn(S.sChain, S.sFee * 105n / 100n) : null;
     let cta = '';
     if (!who) cta = '<button type="button" class="x4btn" data-xui="connect">Connect wallet</button>';
     else if (S.sApproved === false && units) cta = '<button type="button" class="x4btn" data-xact="approveNft"' + (S.busy ? ' disabled' : '') + '>Approve NFTs on ' + cname(S.sChain) + '</button>';
+    else if (sLow) cta = '<button type="button" class="x4btn" data-xact="sell" disabled>' + esc(sLow.label) + '</button>';
     else cta = '<button type="button" class="x4btn" data-xact="sell"' + (S.busy || !p || !!p.err || !units ? ' disabled' : '') + '>' + (units ? 'Sell ' + plural(units) + (net != null ? ' for ' + fmtTok(net * BigInt(units)) + ' ' + sym() : '') : 'Select NFTs to sell') + '</button>';
     return '<div class="x4pane"><div class="x4field"><span class="x4lbl">Sell from</span><div class="x4chains">' + chainPills + '</div></div>'
-      + '<div class="x4picker">' + tools + grid + manual + '</div>' + rows + err + cta + '</div>';
+      + '<div class="x4picker">' + tools + grid + manual + '</div>' + rows + err + warnHtml(sLow) + cta + '</div>';
   };
 
   const buyHtml = () => {
@@ -342,12 +384,13 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       + '<div class="x4qr"><span>You receive</span><b>' + (okU ? plural(bu, 'random NFT') : '—') + ' <i>' + (S.bDest === 'any' ? 'on a random pool chain' : 'on ' + cname(S.bDest)) + '</i></b></div>'
       + '<div class="x4qr"><span>Est. arrival</span><b>' + (local ? 'Instant' : 'About 1–5 minutes') + '</b></div>'
       + '</div>';
+    const bLow = okU && S.bFee != null ? nativeWarn(hubChain, S.bFee * 105n / 100n) : null;
     let btns = '';
     if (!who) btns = '<button type="button" class="x4btn" data-xui="connect">Connect wallet</button>';
     else btns = (needApprove ? '<button type="button" class="x4btn" data-xact="approveTok"' + (S.busy ? ' disabled' : '') + '>Approve ' + sym() + '</button>' : '')
       + (approved && !needApprove ? '<div class="x4approved">✓ ' + sym() + ' approved</div>' : '')
-      + '<button type="button" class="x4btn' + (needApprove ? ' x4btn-2' : '') + '" data-xact="buy"' + (S.busy || needApprove || !okU || insufficient ? ' disabled' : '') + '>' + (insufficient ? 'Insufficient ' + sym() + ' balance' : okU ? 'Buy ' + plural(bu, 'random NFT') : 'Buy') + '</button>';
-    return '<div class="x4pane">' + stepper + dests + rows + btns + '</div>';
+      + '<button type="button" class="x4btn' + (needApprove ? ' x4btn-2' : '') + '" data-xact="buy"' + (S.busy || needApprove || !okU || insufficient || bLow ? ' disabled' : '') + '>' + (insufficient ? 'Insufficient ' + sym() + ' balance' : bLow && !needApprove ? esc(bLow.label) : okU ? 'Buy ' + plural(bu, 'random NFT') : 'Buy') + '</button>';
+    return '<div class="x4pane">' + stepper + dests + rows + warnHtml(bLow) + btns + '</div>';
   };
 
   const yoursHtml = () => {

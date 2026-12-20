@@ -1018,6 +1018,7 @@ h1 .tbatag{vertical-align:middle;margin-left:8px;font-size:11px}
 .x4quick{display:flex;gap:6px}
 .x4quick .x4mini{min-width:38px;padding:8px 10px;font-size:13px}
 .x4err{margin:0;color:#ff8a8a;font-size:13px}
+.x4nativewarn{background:#2a1214;border:1px solid #5a2328;border-radius:10px;padding:9px 12px;line-height:1.4}
 .x4msg{margin:12px 2px 0;font-size:13px;color:#dfe8ef;background:#0e151d;border:1px solid #1c2834;border-radius:10px;padding:9px 12px;overflow-wrap:anywhere}
 .x4msg .err,.x4 .err{color:#ff8a8a}
 .x4owed{font-size:13px;background:#1d160a;border:1px solid #5a4416;border-radius:12px;padding:10px 12px;color:#f3d9a4}
