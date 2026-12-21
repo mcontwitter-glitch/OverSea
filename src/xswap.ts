@@ -1,7 +1,7 @@
 // Cross-chain NFT swap escrow (XSwapFactory / XSwapHub / XSwapVault, nft-swap-escrow/src/xchain). UNAUDITED.
 // Hidden unless config/swapescrow.json "xchainFactory" is set (one address on every chain, CREATE2).
 // Hub = home chain with the token and pool; vaults = deposit points on each chain. Messages go over LayerZero V2.
-import { createWalletClient, custom, formatUnits, parseAbi, keccak256, toHex, type Hex } from 'viem';
+import { createWalletClient, custom, formatUnits, parseUnits, parseAbi, keccak256, toHex, type Hex } from 'viem';
 import CFG from '../config/collections.json';
 import { wallet, readClient, bulkClient, ensureChain, vchain, friendly, onWallet } from './wallet';
 import { esc, short } from './gx';
@@ -9,6 +9,52 @@ import { ipfsPath, decodeDataJson } from './datauri';
 import { THIRDWEB_CLIENT_ID } from './embedded';
 import { xFactory, X_EIDS } from './swapescrowflag';
 import { thumbSlot, hydrateThumbs } from './nftthumb';
+import { usdRates } from './shell';
+
+// ---- Polynium DLMM (Liquidity Book v2.2 fork on Robinhood Chain): buy the 404 token with ETH ----
+const POLY_CHAIN = 'robinhood';
+const POLY_FACTORY = '0x54cF40D38301B898A9F810FF56695F2f41f5A79a' as Hex;
+const POLY_ROUTER = '0xC451Ab41cfdFF232223DfAc5cd7Bcb5fb9A0EBA3' as Hex;
+const POLY_WETH = '0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73' as Hex;
+const POLY_V22 = 3; // LBRouter Version enum: V1 = 0, V2 = 1, V2_1 = 2, V2_2 = 3 (Polynium quoter reports 3)
+const POLY_GAS = 300_000n; // swapExactNATIVEForTokens estimates ~193k gas; leaves room for bin crossings
+const PF = parseAbi(['function getAllLBPairs(address tokenX, address tokenY) view returns ((uint16 binStep, address LBPair, bool createdByOwner, bool ignoredForRouting)[])']);
+const PP = parseAbi([
+  'function getTokenX() view returns (address)', 'function getBinStep() view returns (uint16)', 'function getReserves() view returns (uint128 reserveX, uint128 reserveY)',
+  'function getSwapOut(uint128 amountIn, bool swapForY) view returns (uint128 amountInLeft, uint128 amountOut, uint128 fee)',
+  'function getSwapIn(uint128 amountOut, bool swapForY) view returns (uint128 amountIn, uint128 amountOutLeft, uint128 fee)',
+]);
+const PR = parseAbi([
+  'struct Path { uint256[] pairBinSteps; uint8[] versions; address[] tokenPath; }',
+  'function swapExactNATIVEForTokens(uint256 amountOutMin, Path path, address to, uint256 deadline) payable returns (uint256 amountOut)',
+]);
+type Poly = { pair: Hex; binStep: number; swapForY: boolean; reserveTok: bigint };
+/** Active Polynium pool for (token, WETH) on Robinhood Chain with the most token reserve, or null. */
+async function findPolyPool(token: Hex): Promise<Poly | null> {
+  const pc = readClient(POLY_CHAIN);
+  const list = await pc.readContract({ address: POLY_FACTORY, abi: PF, functionName: 'getAllLBPairs', args: [token, POLY_WETH] });
+  let best: Poly | null = null;
+  for (const p of list) {
+    if (!p.LBPair || lc(p.LBPair) === ZERO) continue;
+    try {
+      const [x, res] = await Promise.all([
+        pc.readContract({ address: p.LBPair, abi: PP, functionName: 'getTokenX' }),
+        pc.readContract({ address: p.LBPair, abi: PP, functionName: 'getReserves' }),
+      ]);
+      const tokenIsX = lc(x) === lc(token);
+      const reserveTok = tokenIsX ? res[0] : res[1];
+      if (reserveTok <= 0n) continue;
+      // Buying the token: swapForY = true means X -> Y, so it is true only when the token is Y.
+      if (!best || reserveTok > best.reserveTok) best = { pair: p.LBPair, binStep: Number(p.binStep), swapForY: !tokenIsX, reserveTok };
+    } catch {}
+  }
+  return best;
+}
+const parseEthIn = (s: string): bigint | null => { const t = (s || '').trim(); if (!/^\d*\.?\d*$/.test(t) || !/\d/.test(t)) return null; try { const v = parseUnits(t, 18); return v > 0n ? v : null; } catch { return null; } };
+// ETH amount rounded UP to 6 decimals, so a preset never buys less than quoted.
+const ethStr = (v: bigint) => { const q = 10n ** 12n; const u = (v + q - 1n) / q * q; const [x, y = ''] = formatUnits(u, 18).split('.'); return x + '.' + (y + '000000').slice(0, 6); };
+const usdOf = (v: bigint, px: number | null) => px ? ' <em>≈ $' + (Number(formatUnits(v, 18)) * px).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '</em>' : '';
+
 
 type Dep = { chain: string; address: string };
 const chains = CFG.chains as Record<string, { name: string; chainId: number; native: string; explorer: string }>;
@@ -137,10 +183,13 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     bUnits: '1', bDest: 'any', bTo: '', bFee: null as bigint | null, bCost: null as bigint | null,
     busy: false, msg: '', loaded: false, img: '', imgFor: '',
     // UI-only state (the swap itself still reads sIds / bUnits / bDest / sChain above).
-    tab: 'sell' as 'sell' | 'buy', picked: new Map<string, Map<number, number>>(), manual: new Map<string, string>(), manualOpen: false, userChain: false,
+    tab: 'sell' as 'sell' | 'buy' | 'foot', picked: new Map<string, Map<number, number>>(), manual: new Map<string, string>(), manualOpen: false, userChain: false,
     owned: new Map<string, Map<number, number> | null>(), ownedFor: '', ownedBusy: false,
     // Native coin (ETH / BNB / APE) the wallet holds on each swap chain, and that chain's gas price.
     nativeBal: new Map<string, bigint | null>(), gasPrice: new Map<string, bigint>(),
+    // Polynium "Buy <token>" tab (only when an active Polynium pool exists for the token on Robinhood Chain).
+    poly: null as Poly | null, polyFor: '', pEth: '', pOut: null as bigint | null, pLeft: 0n, pQuotedFor: '',
+    pOneEth: null as bigint | null, pOneCost: null as bigint | null, pTopUp: false, ethUsd: null as number | null,
   };
   /** UI check: the shortfall message when the wallet can't pay `value` + gas on chain k (null = fine / unknown). */
   const nativeWarn = (k: string, value: bigint | null): { msg: string; label: string } | null => {
@@ -184,6 +233,10 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       } else { S.bal = null; S.allow = null; }
     } catch (e) { S.msg = '<span class="err">' + esc(friendly(e, hubChain)) + '</span>'; }
     if (S.token && S.imgFor !== S.token) { S.imgFor = S.token; loadImg(S.token).catch(() => {}); }
+    if (S.token && hubChain === POLY_CHAIN && S.polyFor !== S.token) {
+      S.polyFor = S.token;
+      findPolyPool(S.token).then(p => { S.poly = p; if (!p && S.tab === 'foot') S.tab = 'buy'; if (p) { usdRates().then(r => { S.ethUsd = r?.ETH ?? null; draw(); }).catch(() => {}); polyQuote(); } draw(); }).catch(() => { S.polyFor = ''; });
+    }
     S.loaded = true; await quote();
     loadOwned();
   };
@@ -239,6 +292,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       }
     } catch {}
     await loadNative();
+    if (S.poly) await polyQuote(false);
     if (my === qn) draw();
   };
 
@@ -293,6 +347,44 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     throw Object.assign(new Error(stale.length === 1
       ? 'NFT ' + names + ' is no longer in your wallet (already sold or transferred). Removed from selection — click Sell again to continue.'
       : 'NFT ' + names + ' are no longer in your wallet (already sold or transferred). Removed from selection — click Sell again to continue.'), { kind: 'stale' });
+  };
+
+  // ---- Polynium quote ----
+  let pn = 0;
+  const polyQuote = async (redraw = true) => {
+    const P = S.poly; if (!P) return;
+    const my = ++pn; const pc = readClient(POLY_CHAIN);
+    const amt = parseEthIn(S.pEth);
+    let out: bigint | null = null, left = 0n;
+    if (amt != null && amt <= (1n << 128n) - 1n) {
+      try { const r = await pc.readContract({ address: P.pair, abi: PP, functionName: 'getSwapOut', args: [amt, P.swapForY] }); left = r[0]; out = r[1]; } catch { out = null; }
+    }
+    // ETH for 1 NFT's worth of token: the full buyQuote(1), or just the shortfall when the wallet holds some token but not enough for 1.
+    let oneEth: bigint | null = null, oneCost: bigint | null = null, topUp = false;
+    try {
+      oneCost = ((await pc.readContract({ address: hub, abi: XH, functionName: 'buyQuote', args: [1n] })) as any)[0] as bigint;
+      let want = oneCost;
+      if (wallet.address && S.bal != null && S.bal > 0n && S.bal < oneCost) { want = oneCost - S.bal; topUp = true; }
+      if (want > 0n && want <= (1n << 128n) - 1n) {
+        const r = await pc.readContract({ address: P.pair, abi: PP, functionName: 'getSwapIn', args: [want, P.swapForY] });
+        if (r[1] === 0n) oneEth = r[0] * 1005n / 1000n; // +0.5% so price drift still leaves a full NFT's worth
+      }
+    } catch {}
+    if (my !== pn) return;
+    S.pOut = out; S.pLeft = left; S.pQuotedFor = S.pEth; S.pOneEth = oneEth; S.pOneCost = oneCost; S.pTopUp = topUp;
+    if (redraw) draw();
+  };
+  /** ETH (wei) needed on Polynium to buy `want` token, +0.5% buffer; null when unknown / not enough liquidity. */
+  const polyEthFor = async (want: bigint): Promise<bigint | null> => {
+    const P = S.poly; if (!P || want <= 0n || want > (1n << 128n) - 1n) return null;
+    try { const r = await readClient(POLY_CHAIN).readContract({ address: P.pair, abi: PP, functionName: 'getSwapIn', args: [want, P.swapForY] }); return r[1] === 0n ? r[0] * 1005n / 1000n : null; } catch { return null; }
+  };
+  const polyMin = () => S.pOut != null ? S.pOut * 99n / 100n : null;
+  const polyLow = (amt: bigint | null) => {
+    if (!wallet.address || amt == null) return null;
+    const bal = S.nativeBal.get(POLY_CHAIN); if (bal == null) return null;
+    const need = amt + POLY_GAS * (S.gasPrice.get(POLY_CHAIN) ?? 0n);
+    return bal < need ? { bal, need } : null;
   };
 
   // ---- rendering ----
@@ -428,7 +520,45 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     else btns = (needApprove ? '<button type="button" class="x4btn" data-xact="approveTok"' + (S.busy ? ' disabled' : '') + '>Approve ' + sym() + '</button>' : '')
       + (approved && !needApprove ? '<div class="x4approved">✓ ' + sym() + ' approved</div>' : '')
       + '<button type="button" class="x4btn' + (needApprove ? ' x4btn-2' : '') + '" data-xact="buy"' + (S.busy || needApprove || !okU || insufficient || bLow ? ' disabled' : '') + '>' + (insufficient ? 'Insufficient ' + sym() + ' balance' : bLow && !needApprove ? esc(bLow.label) : okU ? 'Buy ' + plural(bu, 'random NFT') : 'Buy') + '</button>';
-    return '<div class="x4pane">' + stepper + dests + rows + warnHtml(bLow) + btns + '</div>';
+    const shortLink = S.poly && insufficient && cost != null && S.bal != null
+      ? '<button type="button" class="x4need" data-xui="needfoot">Need ' + fmtTok(cost - S.bal) + ' more ' + sym() + '? Buy ' + sym() + ' with ETH →</button>' : '';
+    return '<div class="x4pane">' + stepper + dests + rows + shortLink + warnHtml(bLow) + btns + '</div>';
+  };
+
+  const footHtml = () => {
+    const who = wallet.address; const P = S.poly!;
+    const amt = parseEthIn(S.pEth);
+    const bad = S.pEth.trim() !== '' && amt == null;
+    const quoted = S.pQuotedFor === S.pEth;
+    const out = amt != null && quoted ? S.pOut : null;
+    const thin = amt != null && quoted && S.pLeft > 0n;
+    const ebal = S.nativeBal.get(POLY_CHAIN);
+    const low = polyLow(amt);
+    const gross = buyGross();
+    const nfts = out != null && gross ? Number(out * 100n / gross) / 100 : null;
+    const feePct = (P.binStep / 100).toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const ex = chains[POLY_CHAIN]?.explorer;
+    const presets = '<div class="x4quick x4pquick">'
+      + (S.pOneEth != null ? '<button type="button" class="x4mini" data-xui="ppreset" data-x4eth="' + ethStr(S.pOneEth) + '">' + (S.pTopUp ? 'Top up 1 NFT' : '1 NFT') + '</button>' : '')
+      + ['0.02', '0.05', '0.1'].map(v => '<button type="button" class="x4mini" data-xui="ppreset" data-x4eth="' + v + '">' + v + ' ETH</button>').join('')
+      + (who && ebal != null ? '<button type="button" class="x4mini" data-xui="pmax">Max</button>' : '') + '</div>';
+    const input = '<div class="x4field"><div class="x4gridhead"><span class="x4lbl">You pay in ETH</span><span class="x4count">Balance: ' + (who ? (ebal != null ? natAmt(ebal) + ' ETH' : '…') : '—') + ' on ' + cname(POLY_CHAIN) + '</span></div>'
+      + '<div class="x4amtbox' + (bad ? ' bad' : '') + '"><input class="x4input x4amtin" data-x="pEth" type="text" inputmode="decimal" placeholder="0.0" value="' + esc(S.pEth) + '" autocomplete="off" aria-label="ETH amount to spend"><span class="x4amtsym">' + chainLogo(POLY_CHAIN) + 'ETH</span></div>'
+      + presets + (bad ? '<p class="x4err">Enter an ETH amount, like 0.02.</p>' : '') + '</div>';
+    const rows = '<div class="x4q">'
+      + '<div class="x4qr"><span>You pay</span><b>' + (amt != null ? esc(S.pEth.trim()) + ' ETH' : '—') + usdOf(amt ?? 0n, amt != null ? S.ethUsd : null) + ' <i>on ' + cname(POLY_CHAIN) + '</i></b></div>'
+      + '<div class="x4qr big"><span>You receive</span><b>' + (out != null ? '~' + fmtTok(out) + ' ' + sym() : amt != null && !quoted ? '…' : '—') + (nfts != null ? ' <em>≈ ' + nfts.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' NFT' + (nfts === 1 ? '' : 's') + '</em>' : '') + '</b></div>'
+      + '<div class="x4qr sub"><span>Min received</span><b>' + (out != null ? fmtTok(polyMin()) + ' ' + sym() : '—') + ' <em>1% slippage</em></b></div>'
+      + '<div class="x4qr"><span>Your ' + sym() + '</span><b>' + (who ? (S.bal != null ? fmtTok(S.bal) + ' ' + sym() : '…') : '—') + '</b></div>'
+      + '<div class="x4qr sub"><span>Pool</span><b>Polynium DLMM (' + feePct + '% bin)' + (ex ? ' <a href="' + esc(ex) + '/address/' + esc(P.pair) + '" target="_blank" rel="noopener">' + esc(short(P.pair)) + ' ↗</a>' : '') + '</b></div>'
+      + '</div>';
+    const thinMsg = thin ? '<p class="x4err x4nativewarn" role="alert">The Polynium pool doesn\'t have enough ' + sym() + ' for this amount. Try a smaller ETH amount.</p>' : '';
+    const lowMsg = low ? '<p class="x4err x4nativewarn" role="alert">Not enough ETH on ' + cname(POLY_CHAIN) + ' — need ~' + natAmt(low.need) + ' ETH for this buy + gas, you have ' + natAmt(low.bal) + ' ETH.</p>' : '';
+    let cta = '';
+    if (!who) cta = '<button type="button" class="x4btn" data-xui="connect">Connect wallet</button>';
+    else if (low) cta = '<button type="button" class="x4btn" disabled>Not enough ETH on ' + cname(POLY_CHAIN) + '</button>';
+    else cta = '<button type="button" class="x4btn" data-xact="buyfoot"' + (S.busy || amt == null || out == null || out <= 0n || thin ? ' disabled' : '') + '>' + (amt != null && out != null && out > 0n ? 'Buy ' + fmtTok(out) + ' ' + sym() + ' for ' + ethStr(amt) + ' ETH' : 'Enter an ETH amount') + '</button>';
+    return '<div class="x4pane">' + input + rows + thinMsg + lowMsg + cta + '</div>';
   };
 
   const yoursHtml = () => {
@@ -455,9 +585,10 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     const owed = [...S.owed.entries()].filter(([, n]) => n > 0);
     el.innerHTML = '<div class="x4">' + headerHtml() + balancesHtml()
       + (owed.length ? '<div class="x4owed">An NFT delivery to you failed and is waiting: ' + owed.map(([k, n]) => n + ' on ' + cname(k) + ' <button type="button" class="x4mini" data-xclaim="' + esc(k) + '">Claim</button>').join(' ') + '</div>' : '')
-      + '<div class="x4card"><div class="x4tabs" role="tablist"><button type="button" role="tab" class="' + (S.tab === 'sell' ? 'on' : '') + '" data-xui="tab" data-x4tab="sell" aria-selected="' + (S.tab === 'sell') + '">Sell NFTs <i>NFT → ' + sym() + '</i></button>'
-      + '<button type="button" role="tab" class="' + (S.tab === 'buy' ? 'on' : '') + '" data-xui="tab" data-x4tab="buy" aria-selected="' + (S.tab === 'buy') + '">Buy NFTs <i>' + sym() + ' → NFT</i></button></div>'
-      + (S.tab === 'sell' ? sellHtml() : buyHtml())
+      + '<div class="x4card"><div class="x4tabs' + (S.poly ? ' x4tabs3' : '') + '" role="tablist"><button type="button" role="tab" class="' + (S.tab === 'sell' ? 'on' : '') + '" data-xui="tab" data-x4tab="sell" aria-selected="' + (S.tab === 'sell') + '">Sell NFTs <i>NFT → ' + sym() + '</i></button>'
+      + '<button type="button" role="tab" class="' + (S.tab === 'buy' ? 'on' : '') + '" data-xui="tab" data-x4tab="buy" aria-selected="' + (S.tab === 'buy') + '">Buy NFTs <i>' + sym() + ' → NFT</i></button>'
+      + (S.poly ? '<button type="button" role="tab" class="' + (S.tab === 'foot' ? 'on' : '') + '" data-xui="tab" data-x4tab="foot" aria-selected="' + (S.tab === 'foot') + '">Buy ' + sym() + ' <i>ETH → ' + sym() + '</i></button>' : '') + '</div>'
+      + (S.tab === 'sell' ? sellHtml() : S.tab === 'foot' && S.poly ? footHtml() : buyHtml())
       + (S.msg ? '<p class="x4msg">' + S.msg + '</p>' : '')
       + '</div>'
       + yoursHtml()
@@ -487,7 +618,21 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       const a = u.dataset.xui;
       if (a === 'connect') { (await import('./wallet')).openConnect(); return; }
       if (a === 'copy') { try { await navigator.clipboard.writeText(u.dataset.x4addr || ''); u.classList.add('done'); setTimeout(() => u.classList.remove('done'), 1200); } catch {} return; }
-      if (a === 'tab') { S.tab = u.dataset.x4tab === 'buy' ? 'buy' : 'sell'; draw(); return; }
+      if (a === 'tab') { const t = u.dataset.x4tab; S.tab = t === 'buy' ? 'buy' : t === 'foot' && S.poly ? 'foot' : 'sell'; draw(); if (S.tab === 'foot') polyQuote(); return; }
+      if (a === 'ppreset') { S.pEth = u.dataset.x4eth || ''; draw(); polyQuote(); return; }
+      if (a === 'pmax') {
+        const bal = S.nativeBal.get(POLY_CHAIN); if (bal == null) return;
+        const keep = POLY_GAS * (S.gasPrice.get(POLY_CHAIN) ?? 0n) * 2n;
+        S.pEth = bal > keep ? ethStr(bal - keep) : '0'; draw(); polyQuote(); return;
+      }
+      if (a === 'needfoot') {
+        if (!S.poly) return;
+        S.tab = 'foot'; draw();
+        const bu = Number(S.bUnits); const gross = buyGross();
+        const cost = S.bCost ?? (Number.isInteger(bu) && gross != null ? gross * BigInt(bu) : null);
+        if (cost != null && S.bal != null && cost > S.bal) { const e = await polyEthFor(cost - S.bal); if (e != null) S.pEth = ethStr(e); }
+        draw(); polyQuote(); el.querySelector('.x4card')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
+      }
       if (a === 'schain') { S.userChain = true; const k = u.dataset.x4chain || ''; if (ref(k) && k !== S.sChain) { S.sChain = k; S.tab = 'sell'; syncIds(); draw(); quote(); } return; }
       if (a === 'pick') {
         const id = Number(u.dataset.x4id); const m = pickedOfChain(S.sChain); const owned = S.owned.get(S.sChain);
@@ -526,6 +671,25 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       S.sIds = ''; S.picked.clear(); S.manual.clear();
       return 'Sold. ' + (r.chain === hubChain ? 'Tokens received.' : 'Tokens arrive on ' + cname(hubChain) + ' in about 1–5 minutes.' + lzLink(h)) + txLink(r.chain, h);
     });
+    if (a === 'buyfoot' && S.poly && S.token) {
+      const P = S.poly, tok = S.token;
+      run('Buying ' + S.symbol, async () => {
+        const amt = parseEthIn(S.pEth); if (amt == null) throw new Error('Enter an ETH amount.');
+        const pc = readClient(POLY_CHAIN);
+        const q = await pc.readContract({ address: P.pair, abi: PP, functionName: 'getSwapOut', args: [amt, P.swapForY] });
+        if (q[0] > 0n || q[1] <= 0n) throw new Error('The Polynium pool does not have enough ' + S.symbol + ' for this amount. Try a smaller ETH amount.');
+        const minOut = q[1] * 99n / 100n;
+        const path = { pairBinSteps: [BigInt(P.binStep)], versions: [POLY_V22], tokenPath: [POLY_WETH, tok] };
+        const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
+        const before = await pc.readContract({ address: tok, abi: ERC20, functionName: 'balanceOf', args: [me()] }).catch(() => null) as bigint | null;
+        const h = await send(POLY_CHAIN, { address: POLY_ROUTER, abi: PR, functionName: 'swapExactNATIVEForTokens', args: [minOut, path, me(), deadline], value: amt });
+        const after = await pc.readContract({ address: tok, abi: ERC20, functionName: 'balanceOf', args: [me()] }).catch(() => null) as bigint | null;
+        const got = before != null && after != null && after > before ? after - before : q[1];
+        S.pEth = '';
+        return 'Bought ' + fmtTok(got) + ' ' + esc(S.symbol) + ' for ' + ethStr(amt) + ' ETH on Polynium.' + txLink(POLY_CHAIN, h);
+      });
+      return;
+    }
     if (a === 'approveTok' && S.token && S.bCost != null) { const tok = S.token, amt = S.bCost; run('Approving', async () => { const h = await send(hubChain, { address: tok, abi: ERC20, functionName: 'approve', args: [hub, amt] }); return 'Approved.' + txLink(hubChain, h); }); }
     if (a === 'buy') run('Buying', async () => {
       const u = BigInt(Number(S.bUnits)); const pc = readClient(hubChain);

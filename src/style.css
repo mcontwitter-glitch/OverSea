@@ -1046,3 +1046,20 @@ h1 .tbatag{vertical-align:middle;margin-left:8px;font-size:11px}
 
 .x4qr > span{white-space:nowrap}
 .x4qr b{min-width:0}
+
+/* Polynium "Buy <token>" tab (404 swap card) */
+.x4tabs.x4tabs3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.x4tabs3 button{min-width:0;padding:9px 4px;font-size:14px;white-space:nowrap}
+.x4tabs3 button i{font-size:10.5px;white-space:nowrap}
+.x4amtbox{display:flex;align-items:center;gap:8px;background:#0c1219;border:1px solid #243444;border-radius:12px;padding:2px 12px 2px 4px}
+.x4amtbox:focus-within{border-color:#45bdfa;box-shadow:0 0 0 2px #45bdfa33}
+.x4amtbox.bad{border-color:#ff8a8a88}
+.x4 .x4amtin{flex:1;min-width:0;width:auto;margin:0;border:0;background:transparent;font-size:24px;font-weight:800;padding:10px 10px}
+.x4 .x4amtin:focus{border:0;box-shadow:none}
+.x4amtsym{display:inline-flex;align-items:center;gap:6px;font-weight:800;color:#c9d6e2;font-size:14px;white-space:nowrap}
+.x4pquick{flex-wrap:wrap}
+.x4pquick .x4mini{padding:8px 12px}
+.x4need{display:block;width:100%;text-align:center;background:#1d160a;border:1px solid #5a4416;border-radius:12px;color:#f3d9a4;font-size:13px;font-weight:700;padding:10px 12px;cursor:pointer}
+.x4need:hover{border-color:#f0b54a}
+.x4qr b a{color:#45bdfa;text-decoration:none;font-weight:600;margin-left:4px}
+@media (max-width:400px){.x4tabs3 button{font-size:13px;padding:8px 2px}.x4tabs3 button i{font-size:10px}}
