@@ -309,6 +309,15 @@ const REVERTS: Record<string, string> = {
   '0x7e273289': 'One of the selected NFT IDs does not exist on this chain.', // ERC721NonexistentToken
   '0xae70c0b4': 'One of the selected NFTs is already in the 404 swap pool (already sold or deposited) — refresh and pick again.', // AlreadyInVault(uint256)
   '0x4f3ec0d3': 'LayerZero fee changed — try again to refresh the quote.', // LZ_InsufficientFee
+  // Polynium DLMM (Liquidity Book v2.2 router/pair) — Buy <token> with ETH on Robinhood Chain.
+  '0x4feac00c': 'The Polynium price moved beyond the 1% slippage limit before the swap went through. Nothing was bought — try again for a fresh quote.', // LBRouter__InsufficientAmountOut
+  '0x873bf0ba': 'The Polynium price moved beyond the 1% slippage limit before the swap went through. Nothing was bought — try again for a fresh quote.', // LBPair__InsufficientAmountOut
+  '0xdae7ca7d': 'The Polynium swap expired before it was confirmed. Nothing was bought — try again.', // LBRouter__DeadlineExceeded
+  '0xd36bfd88': "The Polynium pool doesn't have enough liquidity for this amount. Try a smaller amount.", // LBPair__OutOfLiquidity
+  '0xd648e3a2': 'No Polynium pool exists for this token pair.', // LBRouter__PairNotCreated
+  '0x6b988fba': 'The Polynium pool version is not supported by its router.', // LBRouter__InvalidVersion
+  '0xcfec0e01': 'The Polynium swap path is invalid for this token.', // LBRouter__InvalidTokenPath
+  '0xb91b4d4d': 'The Polynium swap path is invalid for this token.', // LBRouter__LengthsMismatch
 };
 // 4-byte selector of a custom-error revert, from the revert data or from viem's "reverted with the following signature:\n0x…" text.
 function revertSelector(e: any): string | null {
@@ -342,7 +351,7 @@ export function friendly(e: any, chainKey?: string): string {
   if (e?.code === 4001 || /user rejected|denied|rejected the request/i.test(m)) return 'You rejected the request in your wallet.';
   { const r = revertReason(e); if (r) return r; }
   if (/insufficient funds|exceeds balance/i.test(m)) return 'Insufficient funds for price + gas on this chain.';
-  if (e?.kind === 'wrong-chain' || /chain mismatch|does not match the target chain/i.test(m)) return 'Wrong network. Switch your wallet to the listing’s chain and try again.';
+  if (e?.kind === 'wrong-chain' || /chain mismatch|does not match the target chain/i.test(m)) return 'Your wallet is on a different network' + (chainKey && chains[chainKey]?.name ? ' than ' + chains[chainKey].name : '') + '. Switch your wallet to the right network and try again.';
   if (e?.kind === 'stale') return m;
   // Unknown custom error: keep the 4-byte selector (viem puts it on the next line) so it can be looked up.
   { const sel = revertSelector(e); if (sel && /reverted with the following signature:/i.test(m)) return m.split('\n')[0].trim() + ' ' + sel; }

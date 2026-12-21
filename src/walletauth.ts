@@ -82,5 +82,8 @@ export async function switchOrAddChain(provider: any, c: ChainAdd): Promise<void
       try { await switchTo(); } catch (e3: any) { if (rejected(e3)) throw e3; }
     }
   }
+  // Slow wallets (WalletConnect, Coinbase Wallet, mobile in-app browsers) can keep reporting the previous chain for a
+  // moment after a switch/add resolves. Give them a few seconds before calling it a failed switch.
+  for (let i = 0; i < 12 && (await readId().catch(() => -1)) !== c.chainId; i++) await new Promise(r => setTimeout(r, 300));
   if (await readId() !== c.chainId) throw Object.assign(new Error(`Please switch your wallet to ${c.name}.`), { kind: 'wrong-chain' });
 }

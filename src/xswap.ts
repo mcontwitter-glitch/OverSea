@@ -50,8 +50,18 @@ async function findPolyPool(token: Hex): Promise<Poly | null> {
   }
   return best;
 }
-const parseEthIn = (s: string): bigint | null => { const t = (s || '').trim(); if (!/^\d*\.?\d*$/.test(t) || !/\d/.test(t)) return null; try { const v = parseUnits(t, 18); return v > 0n ? v : null; } catch { return null; } };
+const U128_MAX = (1n << 128n) - 1n;
+// Accepts "0.02", ".02", "0,02" (comma decimal on many phone keyboards) and spaces; rejects signs, exponents, extra separators.
+const parseEthIn = (s: string): bigint | null => {
+  let t = (s || '').replace(/\s+/g, '');
+  if (t.includes(',') && !t.includes('.')) t = t.replace(',', '.');
+  if (!/^\d*\.?\d*$/.test(t) || !/\d/.test(t)) return null;
+  if ((t.split('.')[1] || '').length > 18) return null; // more precision than wei
+  try { const v = parseUnits(t, 18); return v > 0n && v <= U128_MAX ? v : null; } catch { return null; }
+};
 // ETH amount rounded UP to 6 decimals, so a preset never buys less than quoted.
+// ETH amount rounded DOWN to 6 decimals (for Max: never more than the balance allows).
+const ethFloorStr = (v: bigint) => { const [x, y = ''] = formatUnits(v / 10n ** 12n * 10n ** 12n, 18).split('.'); return x + '.' + (y + '000000').slice(0, 6); };
 const ethStr = (v: bigint) => { const q = 10n ** 12n; const u = (v + q - 1n) / q * q; const [x, y = ''] = formatUnits(u, 18).split('.'); return x + '.' + (y + '000000').slice(0, 6); };
 const usdOf = (v: bigint, px: number | null) => px ? ' <em>≈ $' + (Number(formatUnits(v, 18)) * px).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '</em>' : '';
 
@@ -95,28 +105,36 @@ const nat = (k: string, v: bigint | null | undefined) => v == null ? '-' : Numbe
 const GAS_UNITS = 700_000n; // a cross-chain buy/sell uses ~450-470k gas; leaves room for the estimate + price drift
 const natAmt = (v: bigint) => { const n = Number(formatUnits(v, 18)); return n > 0 && n < 0.0001 ? n.toPrecision(2) : n.toLocaleString(undefined, { maximumFractionDigits: 5 }); };
 const nativeSym = (k: string) => chains[k]?.native || 'ETH';
-async function nativeShort(k: string, who: Hex, value: bigint): Promise<{ bal: bigint; need: bigint } | null> {
+async function nativeShort(k: string, who: Hex, value: bigint, gasUnits: bigint = GAS_UNITS): Promise<{ bal: bigint; need: bigint } | null> {
   const pc = readClient(k);
   const [bal, gp] = await Promise.all([pc.getBalance({ address: who }).catch(() => null), pc.getGasPrice().catch(() => 0n)]);
   if (bal == null) return null; // RPC hiccup: don't block, the simulation / wallet will report it
-  const need = value + GAS_UNITS * gp;
+  const need = value + gasUnits * gp;
   return bal < need ? { bal, need } : null;
 }
-function shortMsg(k: string, value: bigint, s: { bal: bigint; need: bigint }): string {
+function shortMsg(k: string, value: bigint, s: { bal: bigint; need: bigint }, what?: string): string {
   const sym = nativeSym(k);
-  return 'Not enough ' + sym + ' on ' + chains[k]?.name + ' — need ~' + natAmt(s.need) + ' ' + sym + ' for ' + (value > 0n ? 'LayerZero fee + gas' : 'gas') + ', you have ' + natAmt(s.bal) + ' ' + sym + '.';
+  return 'Not enough ' + sym + ' on ' + chains[k]?.name + ' — need ~' + natAmt(s.need) + ' ' + sym + ' for ' + (what || (value > 0n ? 'LayerZero fee + gas' : 'gas')) + ', you have ' + natAmt(s.bal) + ' ' + sym + '.';
 }
 const lzLink = (h: string) => ' <a href="https://layerzeroscan.com/tx/' + esc(h) + '" target="_blank" rel="noopener">LayerZero Scan ↗</a>';
 const txLink = (k: string, h: string) => chains[k]?.explorer ? ' <a href="' + esc(chains[k].explorer) + '/tx/' + esc(h) + '" target="_blank" rel="noopener">Tx ↗</a>' : '';
 const cname = (k: string) => esc(chains[k]?.name || k);
 function me(): Hex { const a = wallet.address as Hex | undefined; if (!a || !wallet.provider) throw new Error('Connect your wallet first.'); return a; }
 
-async function send(k: string, req: { address: Hex; abi: any; functionName: string; args?: any[]; value?: bigint }): Promise<Hex> {
+async function send(k: string, req: { address: Hex; abi: any; functionName: string; args?: any[]; value?: bigint }, o: { gasUnits?: bigint; lowWhat?: string } = {}): Promise<Hex> {
   const account = me(); await ensureChain(k);
+  // Slow wallets (WalletConnect, Coinbase Wallet, mobile in-app browsers) can report the old chain for a moment after a switch;
+  // viem would then refuse with "chain mismatch". Wait briefly until the wallet reports the target chain.
+  const wantId = chains[k]?.chainId;
+  for (let i = 0; i < 12 && wallet.provider; i++) {
+    const id = await wallet.provider.request({ method: 'eth_chainId' }).then((v: any) => parseInt(String(v), /^0x/i.test(String(v)) ? 16 : 10)).catch(() => null);
+    if (id == null || id === wantId) break;
+    await new Promise(r => setTimeout(r, 300));
+  }
   const pc = readClient(k);
   const value = req.value ?? 0n;
-  const low = await nativeShort(k, account, value);
-  if (low) throw Object.assign(new Error(shortMsg(k, value, low)), { kind: 'stale' });
+  const low = await nativeShort(k, account, value, o.gasUnits);
+  if (low) throw Object.assign(new Error(shortMsg(k, value, low, o.lowWhat)), { kind: 'stale' });
   await pc.simulateContract({ ...req, account } as any);
   let gas: bigint | undefined;
   try { gas = (await pc.estimateContractGas({ ...req, account } as any)) * 13n / 10n; } catch {}
@@ -534,6 +552,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
     const thin = amt != null && quoted && S.pLeft > 0n;
     const ebal = S.nativeBal.get(POLY_CHAIN);
     const low = polyLow(amt);
+    const qfail = amt != null && quoted && S.pOut == null && !thin;
     const gross = buyGross();
     const nfts = out != null && gross ? Number(out * 100n / gross) / 100 : null;
     const feePct = (P.binStep / 100).toLocaleString(undefined, { maximumFractionDigits: 2 });
@@ -544,7 +563,7 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       + (who && ebal != null ? '<button type="button" class="x4mini" data-xui="pmax">Max</button>' : '') + '</div>';
     const input = '<div class="x4field"><div class="x4gridhead"><span class="x4lbl">You pay in ETH</span><span class="x4count">Balance: ' + (who ? (ebal != null ? natAmt(ebal) + ' ETH' : '…') : '—') + ' on ' + cname(POLY_CHAIN) + '</span></div>'
       + '<div class="x4amtbox' + (bad ? ' bad' : '') + '"><input class="x4input x4amtin" data-x="pEth" type="text" inputmode="decimal" placeholder="0.0" value="' + esc(S.pEth) + '" autocomplete="off" aria-label="ETH amount to spend"><span class="x4amtsym">' + chainLogo(POLY_CHAIN) + 'ETH</span></div>'
-      + presets + (bad ? '<p class="x4err">Enter an ETH amount, like 0.02.</p>' : '') + '</div>';
+      + presets + (bad ? '<p class="x4err">Enter an ETH amount, like 0.02 (digits only, up to 18 decimals).</p>' : '') + '</div>';
     const rows = '<div class="x4q">'
       + '<div class="x4qr"><span>You pay</span><b>' + (amt != null ? esc(S.pEth.trim()) + ' ETH' : '—') + usdOf(amt ?? 0n, amt != null ? S.ethUsd : null) + ' <i>on ' + cname(POLY_CHAIN) + '</i></b></div>'
       + '<div class="x4qr big"><span>You receive</span><b>' + (out != null ? '~' + fmtTok(out) + ' ' + sym() : amt != null && !quoted ? '…' : '—') + (nfts != null ? ' <em>≈ ' + nfts.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' NFT' + (nfts === 1 ? '' : 's') + '</em>' : '') + '</b></div>'
@@ -552,13 +571,14 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       + '<div class="x4qr"><span>Your ' + sym() + '</span><b>' + (who ? (S.bal != null ? fmtTok(S.bal) + ' ' + sym() : '…') : '—') + '</b></div>'
       + '<div class="x4qr sub"><span>Pool</span><b>Polynium DLMM (' + feePct + '% bin)' + (ex ? ' <a href="' + esc(ex) + '/address/' + esc(P.pair) + '" target="_blank" rel="noopener">' + esc(short(P.pair)) + ' ↗</a>' : '') + '</b></div>'
       + '</div>';
+    const failMsg = qfail ? '<p class="x4err x4nativewarn" role="alert">Couldn\'t get a Polynium quote for this amount right now. Check the amount or try again in a moment.</p>' : '';
     const thinMsg = thin ? '<p class="x4err x4nativewarn" role="alert">The Polynium pool doesn\'t have enough ' + sym() + ' for this amount. Try a smaller ETH amount.</p>' : '';
     const lowMsg = low ? '<p class="x4err x4nativewarn" role="alert">Not enough ETH on ' + cname(POLY_CHAIN) + ' — need ~' + natAmt(low.need) + ' ETH for this buy + gas, you have ' + natAmt(low.bal) + ' ETH.</p>' : '';
     let cta = '';
     if (!who) cta = '<button type="button" class="x4btn" data-xui="connect">Connect wallet</button>';
     else if (low) cta = '<button type="button" class="x4btn" disabled>Not enough ETH on ' + cname(POLY_CHAIN) + '</button>';
-    else cta = '<button type="button" class="x4btn" data-xact="buyfoot"' + (S.busy || amt == null || out == null || out <= 0n || thin ? ' disabled' : '') + '>' + (amt != null && out != null && out > 0n ? 'Buy ' + fmtTok(out) + ' ' + sym() + ' for ' + ethStr(amt) + ' ETH' : 'Enter an ETH amount') + '</button>';
-    return '<div class="x4pane">' + input + rows + thinMsg + lowMsg + cta + '</div>';
+    else cta = '<button type="button" class="x4btn" data-xact="buyfoot"' + (S.busy || amt == null || out == null || out <= 0n || thin ? ' disabled' : '') + '>' + (amt != null && out != null && out > 0n ? 'Buy ' + fmtTok(out) + ' ' + sym() + ' for ' + ethStr(amt) + ' ETH' : (amt != null && out == null && quoted ? 'No quote available' : 'Enter an ETH amount')) + '</button>';
+    return '<div class="x4pane">' + input + rows + thinMsg + failMsg + lowMsg + cta + '</div>';
   };
 
   const yoursHtml = () => {
@@ -600,7 +620,8 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
   const run = async (label: string, f: () => Promise<string>) => {
     if (S.busy) return; S.busy = true; S.msg = esc(label) + '…'; draw();
     try { S.msg = await f(); } catch (e) { S.msg = '<span class="err">' + esc(friendly(e, hubChain)) + '</span>'; }
-    S.busy = false; S.ownedFor = ''; await load();
+    S.busy = false; S.ownedFor = '';
+    try { await load(); } catch { draw(); } // never leave the panel stuck on "…" if the refresh fails
   };
   const requote = () => { syncIds(); quote(); };
   const setUnits = (n: number) => { S.bUnits = String(Math.max(1, Math.min(MAX_UNITS, Math.floor(n) || 1))); draw(); quote(); };
@@ -621,9 +642,14 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
       if (a === 'tab') { const t = u.dataset.x4tab; S.tab = t === 'buy' ? 'buy' : t === 'foot' && S.poly ? 'foot' : 'sell'; draw(); if (S.tab === 'foot') polyQuote(); return; }
       if (a === 'ppreset') { S.pEth = u.dataset.x4eth || ''; draw(); polyQuote(); return; }
       if (a === 'pmax') {
-        const bal = S.nativeBal.get(POLY_CHAIN); if (bal == null) return;
-        const keep = POLY_GAS * (S.gasPrice.get(POLY_CHAIN) ?? 0n) * 2n;
-        S.pEth = bal > keep ? ethStr(bal - keep) : '0'; draw(); polyQuote(); return;
+        // Fresh balance + gas price; keep 2x the gas budget (POLY_GAS is already above the ~193k estimate) and round down.
+        const who = wallet.address as Hex | undefined; if (!who) return;
+        const pc = readClient(POLY_CHAIN);
+        const [bal, gp] = await Promise.all([pc.getBalance({ address: who }).catch(() => S.nativeBal.get(POLY_CHAIN) ?? null), pc.getGasPrice().catch(() => S.gasPrice.get(POLY_CHAIN) ?? null)]);
+        if (bal == null) return;
+        S.nativeBal.set(POLY_CHAIN, bal); if (gp != null) S.gasPrice.set(POLY_CHAIN, gp);
+        const keep = POLY_GAS * (gp && gp > 0n ? gp : 1_000_000_000n) * 2n;
+        S.pEth = bal > keep ? ethFloorStr(bal - keep) : '0'; draw(); polyQuote(); return;
       }
       if (a === 'needfoot') {
         if (!S.poly) return;
@@ -680,9 +706,11 @@ export function mountXTokenPanel(el: HTMLElement | null, refs: XRef[]) {
         if (q[0] > 0n || q[1] <= 0n) throw new Error('The Polynium pool does not have enough ' + S.symbol + ' for this amount. Try a smaller ETH amount.');
         const minOut = q[1] * 99n / 100n;
         const path = { pairBinSteps: [BigInt(P.binStep)], versions: [POLY_V22], tokenPath: [POLY_WETH, tok] };
-        const deadline = BigInt(Math.floor(Date.now() / 1000) + 1200);
+        // Deadline from the chain's own clock (latest block), not the phone clock, which can be minutes off.
+        const blk = await pc.getBlock().catch(() => null);
+        const deadline = (blk?.timestamp ?? BigInt(Math.floor(Date.now() / 1000))) + 1200n;
         const before = await pc.readContract({ address: tok, abi: ERC20, functionName: 'balanceOf', args: [me()] }).catch(() => null) as bigint | null;
-        const h = await send(POLY_CHAIN, { address: POLY_ROUTER, abi: PR, functionName: 'swapExactNATIVEForTokens', args: [minOut, path, me(), deadline], value: amt });
+        const h = await send(POLY_CHAIN, { address: POLY_ROUTER, abi: PR, functionName: 'swapExactNATIVEForTokens', args: [minOut, path, me(), deadline], value: amt }, { gasUnits: POLY_GAS, lowWhat: 'this buy + gas' });
         const after = await pc.readContract({ address: tok, abi: ERC20, functionName: 'balanceOf', args: [me()] }).catch(() => null) as bigint | null;
         const got = before != null && after != null && after > before ? after - before : q[1];
         S.pEth = '';
