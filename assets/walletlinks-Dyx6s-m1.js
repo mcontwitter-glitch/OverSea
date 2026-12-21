@@ -1,0 +1,1 @@
+export{R as profileWallets}from"./wallet-DGFbwID8.js";

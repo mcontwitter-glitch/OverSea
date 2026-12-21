@@ -1,0 +1,1 @@
+export{n as autoNames,a as invalidateProfiles}from"./names-ww_5Ff28.js";
