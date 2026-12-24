@@ -8,6 +8,7 @@ import { decodeDataJson } from './datauri';
 export const SHARKS_SLUG = 'sharks';
 export const SHARKS_CHAIN = 'robinhood';
 export const SHARKS_ADDRESS = '0xcE71b151FA71F574dBA03CD6d11402fCA869020f' as Hex;
+const MC3 = '0xcA11bde05977b3631167028862bE2a173976CA11' as Hex; // Multicall3 (same address on Robinhood Chain)
 export const isSharks = (slug: string) => slug === SHARKS_SLUG;
 
 export const sharksRecord = {
@@ -46,7 +47,7 @@ export async function sharksRange(): Promise<{ ids: number[]; alive: number; min
   const all = Array.from({ length: Math.max(0, Number(next) - 1) }, (_, i) => i + 1);
   let ids = all;
   if (Number(alive) && Number(alive) < all.length) {
-    const ex = await bulkClient(SHARKS_CHAIN).multicall({ allowFailure: true, contracts: all.map(id => ({ address: SHARKS_ADDRESS, abi: ABI, functionName: 'exists' as const, args: [BigInt(id)] })) });
+    const ex = await bulkClient(SHARKS_CHAIN).multicall({ multicallAddress: MC3, allowFailure: true, contracts: all.map(id => ({ address: SHARKS_ADDRESS, abi: ABI, functionName: 'exists' as const, args: [BigInt(id)] })) });
     ids = all.filter((_, i) => ex[i].status !== 'success' || ex[i].result === true);
   }
   return { ids, alive: Number(alive) || ids.length, minted: Number(minted) || all.length };
@@ -90,32 +91,54 @@ export function sharksTraitIndex(list: SharkMeta[]) {
 
 // ---- 3D viewer ----
 /** data:text/html;base64 -> Blob URL (same handling for every browser; the sandboxed frame runs the on-chain WebGL2 page). */
-export function htmlBlobUrl(uri: string): string {
+export function htmlBlobUrl(uri: string, opts: { card?: boolean } = {}): string {
   const m = uri.match(/^data:text\/html(?:;charset=[^;,]+)?(;base64)?,([\s\S]+)$/i); if (!m) return '';
   try {
     const txt = m[1] ? new TextDecoder().decode(Uint8Array.from(atob(m[2]), c => c.charCodeAt(0))) : decodeURIComponent(m[2]);
-    return URL.createObjectURL(new Blob([txt], { type: 'text/html' }));
+    // Home card preview: hide the viewer's HUD and buttons so the card shows just the live 3D shark.
+    const html = opts.card ? txt.replace('</head>', '<style>#hud,#bar{display:none!important}</style></head>') : txt;
+    return URL.createObjectURL(new Blob([html], { type: 'text/html' }));
   } catch { return ''; }
 }
 const blobUrls = new Map<number, string>();
 const viewMode = new Map<number, '3d' | 'svg'>();
 const esc = (s: any) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
 
-/** Item modal media: live 3D viewer by default, with a 3D Live / Static SVG toggle. */
+/** Item modal media: live 3D viewer by default, with a 3D Live / Static SVG toggle in a slim strip below the media
+ *  (never over the viewer's own HUD or the modal's close button). Adds an always-visible close button and makes the
+ *  "Sharks" label a back-to-collection control. */
 export async function sharksMountMedia(m: HTMLElement, id: number) {
   const box = m.querySelector<HTMLElement>('.mimg'); if (!box) return;
+  m.classList.add('shkmodal');
+  const x = m.querySelector<HTMLElement>('.mx'); if (x) { x.setAttribute('aria-label', 'Close and back to Sharks'); x.title = 'Back to Sharks'; }
+  const mcol = m.querySelector<HTMLElement>('.mcol');
+  if (mcol && !mcol.querySelector('[data-shk-back]')) {
+    mcol.innerHTML = `<button type="button" class="shkback" data-shk-back aria-label="Back to Sharks">← ${esc(mcol.textContent || 'Sharks')}</button>`;
+    mcol.querySelector('button')!.addEventListener('click', () => m.remove());
+  }
   const meta = await sharkMeta(id); if (!meta || !m.isConnected) return;
   if (!blobUrls.has(id) && meta.animation) { const u = htmlBlobUrl(meta.animation); if (u) blobUrls.set(id, u); }
+  // Wrap media + strip so the modal's two-column grid still sees a single media cell.
+  let wrap = box.parentElement as HTMLElement;
+  if (!wrap.classList.contains('shkmediawrap')) { wrap = document.createElement('div'); wrap.className = 'shkmediawrap'; box.before(wrap); wrap.appendChild(box); }
+  let strip = wrap.querySelector<HTMLElement>(':scope > .shkstrip');
+  if (!strip) { strip = document.createElement('div'); strip.className = 'shkstrip'; wrap.appendChild(strip); }
   const paint = () => {
     const blob = blobUrls.get(id); const mode = blob ? (viewMode.get(id) || '3d') : 'svg';
     box.classList.add('shkmedia');
-    box.innerHTML = (mode === '3d'
+    box.innerHTML = mode === '3d'
       ? `<iframe class="shkframe" title="Shark #${id} live 3D" sandbox="allow-scripts" src="${esc(blob)}"></iframe>`
-      : `<img class="shksvg" src="${esc(meta.image)}" alt="${esc(meta.name)}">`)
+      : `<img class="shksvg" src="${esc(meta.image)}" alt="${esc(meta.name)}">`;
+    strip!.innerHTML = `<button type="button" class="shkback" data-shk-back aria-label="Back to Sharks">← Back to Sharks</button>`
       + (blob ? `<div class="shktoggle" role="group" aria-label="View"><button type="button" data-shk-view="3d" class="${mode === '3d' ? 'on' : ''}">3D Live</button><button type="button" data-shk-view="svg" class="${mode === 'svg' ? 'on' : ''}">Static SVG</button></div>` : '');
   };
   paint();
-  box.onclick = e => { const b = (e.target as HTMLElement).closest<HTMLElement>('[data-shk-view]'); if (!b) return; viewMode.set(id, b.dataset.shkView as '3d' | 'svg'); paint(); };
+  strip.onclick = (e: Event) => {
+    const t = e.target as HTMLElement;
+    if (t.closest('[data-shk-back]')) { m.remove(); return; }
+    const b = t.closest<HTMLElement>('[data-shk-view]'); if (!b) return;
+    viewMode.set(id, b.dataset.shkView as '3d' | 'svg'); paint();
+  };
 }
 
 // ---- owner actions (connected wallet signs; nothing is sent automatically) ----
@@ -183,4 +206,13 @@ export async function sharksMountActions(m: HTMLElement, id: number, refresh: ()
       run('pair', v.sex === 1 ? [BigInt(id), BigInt(other)] : [BigInt(other), BigInt(id)], 'Pair');
     }
   });
+}
+
+/** Unique owners of all living sharks, read with ownerOf on Robinhood Chain. 0 if it can't be read. */
+export async function sharksOwnerCount(): Promise<number> {
+  try {
+    const { ids } = await sharksRange();
+    const res = await bulkClient(SHARKS_CHAIN).multicall({ multicallAddress: MC3, allowFailure: true, contracts: ids.map(id => ({ address: SHARKS_ADDRESS, abi: ABI, functionName: 'ownerOf' as const, args: [BigInt(id)] })) });
+    return new Set(res.filter((r: any) => r.status === 'success').map((r: any) => String(r.result).toLowerCase())).size;
+  } catch { return 0; }
 }

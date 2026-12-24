@@ -56,6 +56,11 @@ async function loadBtc() {
 }
 function card(c: Card) {
   const img = c.banner ? esc(media(c.banner)) : (c.thumb || esc(media(c.logo)));
+  // Sharks: bundled 3D poster is always the base image (never an empty src); the live 3D iframe is layered over it.
+  if (c.slug === SHK.SHARKS_SLUG) return `<a class="ccard2 shkcard" href="/c/${esc(c.slug)}"><div class="cc2img" data-shk-card><img src="${SHK_POSTER}" alt="Sharks" width="384" height="384"></div>
+   <div class="cc2body"><div class="ccname">${esc(c.name)}</div>
+   <div class="ccchains">${c.chains.map(k => `<img class="cl" src="/logos/${k}.svg" title="${esc(chains[k]?.name)}" alt="">`).join('')}</div>
+   <div class="cc2stats"><div><span>Floor</span><b>${esc(c.floor ?? '-')}</b></div><div><span>Volume</span><b>${esc(c.volume ?? '-')}</b></div><div><span>Owners</span><b>${esc(c.owners ?? '-')}</b></div><div title="Floor price × total supply"><span>Market cap</span><b>${esc(c.mcap ?? '-')}</b></div></div></div></a>`;
   return `<a class="ccard2" href="/c/${esc(c.slug)}"><div class="cc2img"><img src="${img}" alt="" loading="lazy" width="384" height="384">${c.featured ? '<span class="ftag">Featured</span>' : ''}</div>
    <div class="cc2body"><div class="ccname">${esc(c.name)}</div>
    <div class="ccchains">${c.chains.map(k => `<img class="cl" src="/logos/${k}.svg" title="${esc(chains[k]?.name)}" alt="">`).join('')}</div>
@@ -92,8 +97,9 @@ function render() {
   <section class="feats2"><div class="feat"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="17"/><ellipse cx="24" cy="24" rx="7.5" ry="17"/><path d="M7 24h34M9.5 15h29M9.5 33h29M24 7v34"/></svg><h3>Omni Chain</h3><p>Access collections across all major blockchains in one place.</p></div><div class="feat"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 8 41 17 24 26 7 17Z"/><path d="M7 24l17 9 17-9"/><path d="M7 31l17 9 17-9"/></svg><h3>All Collections</h3><p>Browse, search and trade from multiple collections without leaving the platform.</p></div><div class="feat"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M27 5 11 27h12l-3 16 17-23H25Z"/></svg><h3>Fast &amp; Simple</h3><p>A seamless cross chain trading experience designed for collectors and traders.</p></div><div class="feat"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 5 39 11v11c0 10-6.5 17-15 21C15.5 39 9 32 9 22V11Z"/></svg><h3>Secure</h3><p>Powered by trusted blockchain technology and smart contracts across all supported networks.</p></div></section>
   <footer class="foot2"><a class="fbrand" href="/"><img src="${AV['brand/icon-64.webp']}" width="40" height="40" alt=""><span><b>Multi<i>Sea</i></b><small>multichain NFT collections</small></span></a><nav class="flinks"><a href="/#collections">Collections</a><a href="/submit">Submit</a></nav></footer>`;
   bindHome();
+  placeSharksFrame();
 }
-function regrid() { const w = document.getElementById('cgridwrap'); if (w) w.innerHTML = gridHtml(); }
+function regrid() { const w = document.getElementById('cgridwrap'); if (w) w.innerHTML = gridHtml(); placeSharksFrame(); }
 function bindSort(so: HTMLElement) {
   const btn = so.querySelector<HTMLButtonElement>('.csbtn')!, menu = so.querySelector<HTMLElement>('.csmenu')!, opts = [...menu.querySelectorAll<HTMLElement>('li')];
   let i = 0; const hi = (n: number) => { i = (n + opts.length) % opts.length; opts.forEach((o, k) => o.classList.toggle('hi', k === i)); };
@@ -139,14 +145,34 @@ async function fillDynCard(c: Card, sj: any, lj: any) {
   else if (!c.floor) c.floor = '-';
   c.mcap = mcapFromFloor(fl?.price ?? null, fl?.currency ?? null, c.supply || 0, rates);
 }
-// Sharks (LNFT), Robinhood Chain: frontend-known on-chain collection; its card art is shark #1's on-chain SVG.
+// Sharks (LNFT), Robinhood Chain: frontend-known on-chain collection. The card shows a bundled poster of the live 3D
+// Shark #1 render straight away, then the live on-chain 3D viewer fades in over it. Owners are counted from ownerOf.
+const SHK_POSTER = '/sharks-cover.png';
 const sharksCard: Card = { slug: SHK.SHARKS_SLUG, name: 'Sharks', chains: [SHK.SHARKS_CHAIN], supply: 30 };
-const sharksCardArt = () => SHK.sharkMeta(1).then(m => { if (m?.image) { sharksCard.thumb = m.image; sharksCard.logo = m.image; render(); } }).catch(() => {});
+let sharksFrame: HTMLIFrameElement | null = null;
+let sharksBlob = '';
+function placeSharksFrame() {
+  const slot = document.querySelector<HTMLElement>('.cc2img[data-shk-card]');
+  if (!slot || !sharksBlob) return;
+  if (!sharksFrame) {
+    const f = sharksFrame = document.createElement('iframe');
+    f.className = 'shkcard3d'; f.title = 'Sharks live 3D'; f.tabIndex = -1; f.setAttribute('sandbox', 'allow-scripts'); f.setAttribute('aria-hidden', 'true');
+    f.addEventListener('load', () => setTimeout(() => f.classList.add('in'), 400));
+    f.src = sharksBlob;
+  }
+  if (sharksFrame.parentElement !== slot) slot.appendChild(sharksFrame);
+}
+const sharksCardLive = async () => {
+  try { const m = await SHK.sharkMeta(1); if (m?.animation && !sharksBlob) sharksBlob = SHK.htmlBlobUrl(m.animation, { card: true }); } catch {}
+  placeSharksFrame();
+  const n = await SHK.sharksOwnerCount().catch(() => 0);
+  if (n) { for (const c of cards) if (c.slug === SHK.SHARKS_SLUG) c.owners = n.toLocaleString(); sharksCard.owners = n.toLocaleString(); const b = document.querySelector('.ccard2.shkcard .cc2stats > div:nth-child(3) b'); if (b) b.textContent = sharksCard.owners; }
+};
 bindNav();
 cards = await staticCards();
 applyHomeSnap(await getHomeCache());
 if (!cards.some(c => c.slug === SHK.SHARKS_SLUG)) cards.push(sharksCard);
-sharksCardArt();
+sharksCardLive();
 render(); liveStatic().catch(() => {});
 onWallet(render); onSolanaFlag(render);
 let homeLoaded = false;
@@ -162,7 +188,7 @@ const homeLoad = async () => {
     const have = new Set(cards.map(x => x.slug));
     const dyn: Card[] = liveDyn.filter((c: any) => !have.has(c.slug)).map((c: any) => ({ slug: c.slug, name: c.name, logo: c.logo, banner: c.banner, chains: c.deployments.map((d: any) => d.chain), supply: Number(c.supply || (c.idEnd ? c.idEnd - (Number(c.idStart) || 1) + 1 : 0)) || undefined }));
     for (const c of liveDyn) { const cur = cards.find(x => x.slug === c.slug); if (cur && !staticSlugs.has(c.slug)) Object.assign(cur, { name: c.name, logo: c.logo || cur.logo, banner: c.banner || cur.banner, chains: c.deployments.map((d: any) => d.chain), supply: Number(c.supply || cur.supply || 0) || cur.supply }); }
-    cards.push(...dyn); if (!cards.some(c => c.slug === SHK.SHARKS_SLUG)) cards.push(sharksCard); render();
+    cards.push(...dyn); if (!cards.some(c => c.slug === SHK.SHARKS_SLUG)) cards.push(sharksCard); render(); placeSharksFrame();
     const market = j.market || {};
     await Promise.all([...cards.filter(c => !staticSlugs.has(c.slug) && c.slug !== SHK.SHARKS_SLUG)].map(async c => { try {
       let sj = market[c.slug]?.stats != null ? { stats: market[c.slug].stats } : null;
