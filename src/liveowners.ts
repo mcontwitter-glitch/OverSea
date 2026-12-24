@@ -46,6 +46,7 @@ type OwnerSnap = { v: number; slug: string; at: number; idStart: number; idEnd: 
 /** Worker snapshot as chain:address -> Map(id -> owner). null if unavailable or not for this id range. */
 async function snapshotOwners(col: Col): Promise<{ by: Map<string, Map<number, string>>; at: number } | null> {
   try {
+    if (col.slug === 'sharks') return null; // Sharks (LNFT): not in the Worker; owners come from ownerOf on Robinhood Chain
     const r = await fetch(`${API}/owners/${col.slug}`, { signal: AbortSignal.timeout(6000) }); if (!r.ok) return null;
     const s = await r.json() as OwnerSnap;
     if (s?.v !== 1 || s.idStart !== col.idStart || s.idEnd !== col.idEnd || !Array.isArray(s.addrs)) return null;

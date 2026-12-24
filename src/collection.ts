@@ -12,6 +12,7 @@ import { listSupport, sellBtnState, sellBtnHtml } from './sellui';
 import { btcAny } from './btcbridgeflag';
 import { swapAny, xAny } from './swapescrowflag';
 import './style.css';
+import * as SHK from './sharks';
 import CFG from '../config/collections.json';
 import { wallet, onWallet, checkApi, onApiUp, startBuy, apiReady, apiFeatures, API, readClient, openConnect, unauthorized } from './wallet';
 import { SIGN_DENIED } from './walletauth';
@@ -48,16 +49,18 @@ const app = document.getElementById('app')!;
 // (submitted / launchpad) collection: same page, same renderers, but its record, items, owners and listings come live from
 // the Worker (src/dyncore.ts). Ranks and trait filters only appear when trait data exists, which community collections lack.
 const BUILTIN = CFG.collections.find(c => c.slug === pathSlug);
+const SHARKS = SHK.isSharks(pathSlug); // Sharks (LNFT) on Robinhood Chain: frontend-known, read straight from chain (src/sharks.ts)
 const DYN = !BUILTIN;
 let dynRec: any = null, dynSnap: import('./colcache').ColSnap | null = null, dynRange = { idStart: 1, idEnd: 0, supply: 0 };
 if (DYN) {
   app.innerHTML = `${navHtml()}<section class="page"><div class="spin"></div> Loading…</section>`;
-  const r = await L.loadRecord(pathSlug);
+  const r: Awaited<ReturnType<typeof L.loadRecord>> = SHARKS ? { state: 'ok', rec: SHK.sharksRecord, cached: null } : await L.loadRecord(pathSlug);
   if (r.state !== 'ok') {
     app.innerHTML = `${navHtml()}<section class="page">${r.state === 'offline' ? soon('This collection page') : '<h2>Collection not found</h2><p><a href="/">Back to collections</a></p>'}</section>`;
     bindNav(); await new Promise<void>(() => {});
   } else {
     dynRec = r.rec; dynSnap = r.cached; dynRange = D.rangeOf(dynRec);
+    if (SHARKS) { const ids = await SHK.sharksRange().then(r => r.ids).catch(() => [] as number[]); if (ids.length) dynRange = { idStart: 1, idEnd: Math.max(...ids), supply: ids.length }; }
     if (!dynRange.idEnd) dynRange = D.rangeOf(dynRec, await L.chainSupply(dynRec));
     installNftImgFallback();
   }
@@ -65,7 +68,7 @@ if (DYN) {
 const COL = (BUILTIN || D.colFromRecord(dynRec, dynRange)) as (typeof CFG.collections)[number];
 const DATA = `/data/${COL.slug}/`;
 // Live listings start now, in parallel with the snapshot JSON, and do not wait for /health.
-const listingsLiveP: Promise<[Response | null, Response | null]> = API
+const listingsLiveP: Promise<[Response | null, Response | null]> = API && !SHARKS
   ? Promise.all([
       fetch(`${API}/os/${COL.slug}/listings`).catch(() => null),
       fetch(`${API}/native/${COL.slug}/listings`).catch(() => null),
@@ -158,7 +161,7 @@ function dynAdd(n: any): Item | null {
   }
   const chain = n.chain || owners[id]?.chain || COL.deployments[0].chain;
   const real = !!n.image;
-  const it: any = { id, name: n.name || dynName(id), image: n.image || (API ? `${API}/img/nft/${chain}/${dynDep(chain).address}/${id}` : ''), attrs: [], score: 0, rank: 0, color: '#1a1a1a', chain, imageAlt: n.imageAlt, ph: !real };
+  const it: any = { id, name: n.name || dynName(id), image: n.image || (SHARKS ? '' : API ? `${API}/img/nft/${chain}/${dynDep(chain).address}/${id}` : ''), attrs: [], score: 0, rank: 0, color: '#1a1a1a', chain, imageAlt: n.imageAlt, ph: !real };
   itemIdx.set(id, it); items.push(it); return it;
 }
 const itemById = (id: number): Item | undefined => items.find(i => i.id === id) || (DYN && id >= 0 ? dynAdd({ id }) || undefined : undefined);
@@ -166,7 +169,7 @@ function dynImg(it: Item, eager = false, size = 384) {
   const x = it as any; const s = imageSrc(x.image, API); if (!s) return '';
   const altSrc = x.imageAlt && x.imageAlt !== x.image ? (imageSrc(x.imageAlt, API) || x.imageAlt) : '';
   const dep = x.chain ? COL.deployments.find(d => d.chain === x.chain) : null;
-  const resolve = dep && API ? `${API}/img/nft/${x.chain}/${dep.address}/${it.id}` : '';
+  const resolve = dep && API && !SHARKS ? `${API}/img/nft/${x.chain}/${dep.address}/${it.id}` : '';
   return `<img src="${esc(s)}" width="${size}" height="${size}" alt="" ${eager ? 'loading="eager" fetchpriority="high"' : 'loading="lazy"'} data-img="${esc(x.image || '')}" data-img-api="${esc(API)}"${altSrc ? ` data-img-alt="${esc(altSrc)}"` : ''}${resolve ? ` data-img-resolve="${esc(resolve)}"` : ''} onerror="window.__nftImgFb&&window.__nftImgFb(this)">`;
 }
 // Listed ids and ids the connected wallet holds always have an item, even before the proxy's pages reach them.
@@ -190,6 +193,11 @@ const dynHasMore = () => DYN && st.status === 'all' && !st.q && dynChains().some
 async function dynPage(c: string): Promise<boolean> {
   if (dynBusy.has(c) || dynNext.get(c) === null) return false; dynBusy.add(c);
   try {
+    if (SHARKS) { // on-chain tokenURI per shark (SVG + traits), no OpenSea
+      dynNext.set(c, null);
+      await SHK.sharksLoadAll(mm => { const it = dynAdd({ id: mm.id, name: mm.name, image: mm.image, chain: SHK.SHARKS_CHAIN }) as any; if (it) { it.attrs = mm.attrs; it.name = mm.name; } if (!sharksMetas.some(x => x.id === mm.id)) sharksMetas.push(mm); sharksTraits(); render(); });
+      render(); return true;
+    }
     const nx = dynNext.get(c); const r = await fetch(`${API}/os/${COL.slug}/items?chain=${c}${nx ? '&next=' + encodeURIComponent(nx) : ''}`);
     if (!r.ok) return false;
     const j = await r.json(); for (const n of j.nfts || []) dynAdd({ ...n, chain: n.chain || c });
@@ -205,6 +213,8 @@ async function dynFill() {
     if (!(await dynPage(c))) return;
   }
 }
+const sharksMetas: SHK.SharkMeta[] = [];
+function sharksTraits() { if (!SHARKS) return; (traits as any).traits = SHK.sharksTraitIndex(sharksMetas).traits; }
 function dynPersist() { if (DYN) putColCache(COL.slug, { at: Date.now(), collection: { ...ovr, supply: COL.supply, idStart: (COL as any).idStart, idEnd: (COL as any).idEnd }, stats: dynStats, items: items.slice(0, 200) as any[], chain: '', next: null }).catch(() => {}); }
 let dynStats: Record<string, any> = {};
 function dynApplyStats(st2: Record<string, any>) {
@@ -226,8 +236,8 @@ async function dynBoot() {
   if (dynSnap?.items) for (const n of dynSnap.items) dynAdd(n);
   if (dynSnap?.stats) dynApplyStats(dynSnap.stats);
   dynFill();
-  fetch(`${API}/os/${COL.slug}/stats`).then(r => r.ok ? r.json() : null).then(j => { if (j?.stats) { dynApplyStats(j.stats); render(); dynPersist(); } }).catch(() => {});
-  fetch(`${API}/native/config/${COL.slug}`).then(r => r.ok ? r.json() : null).then(j => { if (j) { dynNative = j; render(); } }).catch(() => {});
+  if (!SHARKS) fetch(`${API}/os/${COL.slug}/stats`).then(r => r.ok ? r.json() : null).then(j => { if (j?.stats) { dynApplyStats(j.stats); render(); dynPersist(); } }).catch(() => {});
+  if (!SHARKS) fetch(`${API}/native/config/${COL.slug}`).then(r => r.ok ? r.json() : null).then(j => { if (j) { dynNative = j; render(); } }).catch(() => {});
   bridgeOffFor(COL.slug).then(o => { if (o) { dynBridgeOff = true; if (st.tab === 'bridge') st.tab = 'items'; render(); } });
 }
 let activity: Row[] = []; let activityLoaded = false; let activityState: 'loading' | 'ok' | 'error' = 'loading';
@@ -256,6 +266,7 @@ async function loadActivity() {
   if (activityLoaded) return; activityLoaded = true; const t = performance.now();
   const esc = escrowSet(COL); const R = makeRpc(CFG.chains as any); let raw: Raw[] = []; let todo: string[];
   try {
+    if (SHARKS) throw new Error('on-chain activity'); // Sharks (LNFT) is not in the Worker: read Transfer logs from Robinhood Chain below
     const r = await fetch(`${API}/activity/${COL.slug}`, { signal: AbortSignal.timeout(30_000) }); if (!r.ok) throw new Error('HTTP ' + r.status);
     const v = await r.json(); raw = v.raw || []; todo = [...(v.browser || []), ...(v.failed || [])];
   } catch (e: any) { console.warn('[activity api]', e?.message); todo = COL.deployments.map(d => d.chain); }
@@ -676,6 +687,7 @@ function dynModalLoad(m: HTMLElement, id: number) {
   const agentHtml = () => agentBadgeHtml(nftAgents.get(id) || null, !!COL.deployments.find(d => d.chain === ch && (d as any).mirror), k => chains[k]?.name || k);
   const paint = () => { const g = m.querySelector('[data-agent]'); if (g) g.innerHTML = agentHtml(); };
   if ((COL.deployments as any[]).some(d => d.mirror)) { if (nftAgents.has(id)) paint(); else fetch(`${API}/agent8004/${COL.slug}/${id}`).then(r => (r.ok ? r.json() : null)).then(j => { if (j) { nftAgents.set(id, j); paint(); } }).catch(() => {}); }
+  if (SHARKS) { SHK.sharkMeta(id).then(mm => { nftTraits.set(id, mm?.traits || []); const g = m.querySelector('[data-traits]'); if (g) g.innerHTML = dynTraitsHtml(nftTraits.get(id)); }); return; }
   if (!nftTraits.has(id)) fetch(`${API}/os/${COL.slug}/nft?chain=${encodeURIComponent(ch)}&id=${id}`).then(r => (r.ok ? r.json() : null)).then(j => {
     const tr = Array.isArray(j?.traits) ? j.traits : []; nftTraits.set(id, tr); const g = m.querySelector('[data-traits]'); if (g) g.innerHTML = dynTraitsHtml(tr);
   }).catch(() => { const g = m.querySelector('[data-traits]'); if (g) g.innerHTML = '<div class="mut small">Traits unavailable</div>'; });
@@ -699,6 +711,7 @@ function modal(id: number) {
   m.addEventListener('click', e => { if ((e.target as HTMLElement).closest('a.ulink')) { e.stopPropagation(); return; } const ac = (e.target as HTMLElement).closest('[data-cart]') as HTMLElement; if (ac) { const ci = cartItems().find(x => x.id === +ac.dataset.cart!); if (ci) import('./gx').then(g => { g.addToCart([ci]); ac.textContent = '✓ In cart'; }); return; } const bb = (e.target as HTMLElement).closest('[data-buy]') as HTMLElement; if (bb) { m.remove(); doBuy(+bb.dataset.buy!); return; } const ab = (e.target as HTMLElement).closest('[data-accept]') as HTMLElement; if (ab) { m.remove(); doAccept(+ab.dataset.accept!); return; } const sb = (e.target as HTMLElement).closest('[data-sell],[data-cancel]') as HTMLElement; if (sb) { m.remove(); sb.dataset.sell ? doSell(+sb.dataset.sell) : doCancel(+sb.dataset.cancel!); return; } if (e.target === m || (e.target as HTMLElement).classList.contains('mx')) m.remove(); });
   document.body.appendChild(m);
   if (DYN) dynModalLoad(m, id);
+  if (SHARKS) { SHK.sharksMountMedia(m, id).catch(() => {}); SHK.sharksMountActions(m, id, () => { m.remove(); modal(id); }).catch(() => {}); }
   if (FW_ON) import('./footkit').then(async k => { fwkit = k; const r = await k.walletUsd([id]).catch(() => null); const v = r ? r.get(id) ?? null : null; fwv.set(id, v); const el = m.querySelector(`[data-fwm="${id}"]`); if (el) el.innerHTML = k.walletBadge(id, v, true).replace('Wallet: -', 'Wallet: unavailable'); });
 }
 
@@ -865,14 +878,14 @@ async function refreshEditable() {
 onWallet(() => { if (!wallet.address && st.status === 'mine') st.status = 'all'; dynSync(); refreshEditable(); });
 // Listings already started above (not gated on /health). Other API data still loads after the health probe; retry when the API comes back.
 const listingsReady = loadLiveListings();
-const apiLoad = async () => { try { const j = await (await fetch(`${API}/collections/${COL.slug}`)).json(); ovr = j.collection || {}; render(); dynPersist(); if (ovr.ordinals) loadOrdinals(); } catch {} refreshEditable(); };
+const apiLoad = async () => { if (SHARKS) return; try { const j = await (await fetch(`${API}/collections/${COL.slug}`)).json(); ovr = j.collection || {}; render(); dynPersist(); if (ovr.ordinals) loadOrdinals(); } catch {} refreshEditable(); };
 checkApi().then(apiLoad); onApiUp(() => { loadLiveListings().then(render); apiLoad(); });
 await Promise.race([listingsReady, new Promise<void>(r => setTimeout(r, 200))]);
 render();
 listingsReady.then(() => render());
 loadLiveOwners(); loadHolderMap(); loadSolana(); if (DYN) dynBoot();
 async function loadOfferData() {
-  if (!anyOffersLive(COL.deployments)) return;
+  if (SHARKS || !anyOffersLive(COL.deployments)) return;
   const [d, r] = await Promise.all([loadOffers(COL.slug), usdRates().catch(() => null)]);
   offerData = d; offerRates = r;
 }
@@ -882,7 +895,7 @@ async function loadVaults() {
   vview = { slug: COL.slug, rows: [], loading: true, wallet: wallet.address }; render();
   vview = await loadVaultView(COL.slug, rsCfg, COL.deployments, wallet.address).catch(() => null); render();
 }
-loadRevshareConfig(API, COL.slug).then(cfg => { rsCfg = cfg as any; if (cfg?.enabled) render(); loadVaults(); });
+(SHARKS ? Promise.resolve(null) : loadRevshareConfig(API, COL.slug)).then(cfg => { rsCfg = cfg as any; if (cfg?.enabled) render(); loadVaults(); });
 onWallet(() => { if (rsCfg?.vaults) loadVaults(); });
 
 // Launchpad drops: primary mint volume read from chain (null for collections that are not drops).

@@ -1063,3 +1063,19 @@ h1 .tbatag{vertical-align:middle;margin-left:8px;font-size:11px}
 .x4need:hover{border-color:#f0b54a}
 .x4qr b a{color:#45bdfa;text-decoration:none;font-weight:600;margin-left:4px}
 @media (max-width:400px){.x4tabs3 button{font-size:13px;padding:8px 2px}.x4tabs3 button i{font-size:10px}}
+
+/* Sharks (LNFT): item modal live 3D viewer + living-shark actions */
+.mimg.shkmedia{background:#020a14}
+.mimg.shkmedia .shkframe{position:absolute;inset:0;width:100%;height:100%;border:0;display:block;background:#020a14}
+.mimg.shkmedia .shksvg{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.shktoggle{position:absolute;top:10px;right:10px;display:flex;gap:2px;padding:3px;border-radius:999px;background:rgba(2,10,20,.72);backdrop-filter:blur(6px);z-index:2}
+.shktoggle button{border:0;background:transparent;color:#cfe6f5;font:inherit;font-size:12px;padding:5px 10px;border-radius:999px;cursor:pointer}
+.shktoggle button.on{background:#1f6f9f;color:#fff}
+.shkacts{margin:14px 0}
+.shkstat{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 10px}
+.shkstat span{font-size:12px;padding:3px 9px;border-radius:999px;background:rgba(255,255,255,.07)}
+.shkbtns{display:flex;flex-wrap:wrap;gap:8px}
+.shkpair{display:flex;gap:8px;margin-top:8px}
+.shkpair[hidden]{display:none}
+.shkpair input{width:190px;padding:6px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.25);color:inherit}
+.shkmsg{margin-top:8px}

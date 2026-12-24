@@ -4,6 +4,7 @@ import { checkApi, onApiUp, onWallet, API, apiReady } from './wallet';
 import { navHtml, bindNav, esc, media , usdRates, mcapFromFloor, bestFloor, volumeText } from './shell';
 import { SOLANA_ON, SOL_SOON, onSolanaFlag } from './solflag';
 import { getHomeCache, putHomeCache } from './colcache';
+import * as SHK from './sharks';
 const app = document.getElementById('app')!;
 const chains = CFG.chains as Record<string, { name: string }>;
 type Card = { slug: string; name: string; description?: string; logo?: string; banner?: string; chains: string[]; supply?: number; floor?: string; volume?: string; owners?: string; mcap?: string; featured?: boolean; thumb?: string };
@@ -138,9 +139,14 @@ async function fillDynCard(c: Card, sj: any, lj: any) {
   else if (!c.floor) c.floor = '-';
   c.mcap = mcapFromFloor(fl?.price ?? null, fl?.currency ?? null, c.supply || 0, rates);
 }
+// Sharks (LNFT), Robinhood Chain: frontend-known on-chain collection; its card art is shark #1's on-chain SVG.
+const sharksCard: Card = { slug: SHK.SHARKS_SLUG, name: 'Sharks', chains: [SHK.SHARKS_CHAIN], supply: 30 };
+const sharksCardArt = () => SHK.sharkMeta(1).then(m => { if (m?.image) { sharksCard.thumb = m.image; sharksCard.logo = m.image; render(); } }).catch(() => {});
 bindNav();
 cards = await staticCards();
 applyHomeSnap(await getHomeCache());
+if (!cards.some(c => c.slug === SHK.SHARKS_SLUG)) cards.push(sharksCard);
+sharksCardArt();
 render(); liveStatic().catch(() => {});
 onWallet(render); onSolanaFlag(render);
 let homeLoaded = false;
@@ -156,9 +162,9 @@ const homeLoad = async () => {
     const have = new Set(cards.map(x => x.slug));
     const dyn: Card[] = liveDyn.filter((c: any) => !have.has(c.slug)).map((c: any) => ({ slug: c.slug, name: c.name, logo: c.logo, banner: c.banner, chains: c.deployments.map((d: any) => d.chain), supply: Number(c.supply || (c.idEnd ? c.idEnd - (Number(c.idStart) || 1) + 1 : 0)) || undefined }));
     for (const c of liveDyn) { const cur = cards.find(x => x.slug === c.slug); if (cur && !staticSlugs.has(c.slug)) Object.assign(cur, { name: c.name, logo: c.logo || cur.logo, banner: c.banner || cur.banner, chains: c.deployments.map((d: any) => d.chain), supply: Number(c.supply || cur.supply || 0) || cur.supply }); }
-    cards.push(...dyn); render();
+    cards.push(...dyn); if (!cards.some(c => c.slug === SHK.SHARKS_SLUG)) cards.push(sharksCard); render();
     const market = j.market || {};
-    await Promise.all([...cards.filter(c => !staticSlugs.has(c.slug))].map(async c => { try {
+    await Promise.all([...cards.filter(c => !staticSlugs.has(c.slug) && c.slug !== SHK.SHARKS_SLUG)].map(async c => { try {
       let sj = market[c.slug]?.stats != null ? { stats: market[c.slug].stats } : null;
       let lj = market[c.slug]?.listings != null ? { listings: market[c.slug].listings } : null;
       // Only hit per-collection routes when the list response didn't already include a snapshot.
