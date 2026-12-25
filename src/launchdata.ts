@@ -1,4 +1,4 @@
-// MultiSea Launchpad: drop model + DEMO data. Real drops come from the Worker (mainnet factories in config/launchpad.json,
+// MultiSea Launchpad: drop model. Real drops come from the Worker (mainnet factories in config/launchpad.json,
 // see src/lpchain.ts); drops in this file are demo data (clearly labeled) or local preview submissions saved in this browser.
 import LP from '../config/launchpad.json';
 import APP from '../config/app.json';
@@ -28,27 +28,8 @@ const H = 3600_000, D = 24 * H;
 const img = (id: number) => `/img/lil-foots/m/${id}.webp`;
 // Anchor demo times to "now" so countdowns always show a sensible state.
 const t = Date.now(); const s = (ms: number) => Math.floor((t + ms) / 1000);
-export const DEMO_ALLOWLIST = [...APP.adminAddresses, '0x000000000000000000000000000000000000f007'].map(a => a.toLowerCase());
-export const DEMO: Drop[] = [
-  { slug: 'lil-foots', name: 'LIL FOOTS', symbol: 'FOOT', creator: APP.adminAddresses[0], demo: true, status: 'live', mode: 'multichain',
-    description: '4,404 tiny feet walking every chain, as ONE multichain collection: one shared supply across Base, Ethereum, ApeChain, BNB and Robinhood. Every NFT minted is Active on the chain its minter picked right away, and is also minted into MultiSea escrow on the other four in the next batch (every 50 IDs or 30 minutes). Demo drop for the MultiSea Launchpad preview: the real LIL FOOTS collection already exists, nothing here mints on-chain.',
-    chains: [{ chain: 'base', supply: 0, minted: 1320, price: 0.003 }, { chain: 'ethereum', supply: 0, minted: 212, price: 0.003 }, { chain: 'apechain', supply: 0, minted: 590, price: 50 }, { chain: 'bnb', supply: 0, minted: 541, price: 0.01 }, { chain: 'robinhood', supply: 0, minted: 455, price: 0.003 }],
-    copyMode: 'batched', batchK: 50, batchTMin: 30, queue: { ids: 31, ageMin: 12, batch: 63 },
-    maxSupply: 4404, royaltyBps: 500, reveal: 'instant', img: img(2396), art: [2396, 1858, 3958, 4356, 4088, 1, 777, 4404].map(img),
-    phases: [
-      { name: 'Foot holders', kind: 'allowlist', start: s(-3 * D), end: s(-1 * D), price: 0, maxPerWallet: 1, allowlist: DEMO_ALLOWLIST, allowCount: 491 },
-      { name: 'Allowlist', kind: 'allowlist', start: s(-1 * D), end: s(-2 * H), price: 0.002, prices: { apechain: 35, bnb: 0.007 }, maxPerWallet: 3, allowlist: DEMO_ALLOWLIST, allowCount: 1250 },
-      { name: 'Public', kind: 'public', start: s(-2 * H), end: s(1 * D + 14 * H + 23 * 60_000), price: 0.003, maxPerWallet: 10 },
-    ] },
-  { slug: 'lil-foots-robinhood', name: 'LIL FOOTS: Robinhood Steps', symbol: 'STEP', creator: APP.adminAddresses[0], demo: true, status: 'approved',
-    description: 'Demo upcoming drop on Robinhood Chain (chain id 4663).', chains: [{ chain: 'robinhood', supply: 1000, minted: 0 }],
-    maxSupply: 1000, royaltyBps: 500, reveal: 'delayed', img: img(3958), art: [3958, 12, 345, 2222].map(img),
-    phases: [{ name: 'Allowlist', kind: 'allowlist', start: s(2 * D + 5 * H), end: s(3 * D), price: 0.0015, maxPerWallet: 2, allowlist: DEMO_ALLOWLIST, allowCount: 600 }, { name: 'Public', kind: 'public', start: s(3 * D), end: 0, price: 0.0025, maxPerWallet: 5 }] },
-  { slug: 'lil-foots-eth-genesis', name: 'LIL FOOTS: Ethereum Genesis', symbol: 'GFOOT', creator: APP.adminAddresses[0], demo: true, status: 'live',
-    description: 'Demo ended drop on Ethereum (sold out).', chains: [{ chain: 'ethereum', supply: 404, minted: 404 }],
-    maxSupply: 404, royaltyBps: 500, reveal: 'instant', img: img(1858), art: [1858, 99, 404, 1000].map(img),
-    phases: [{ name: 'Public', kind: 'public', start: s(-20 * D), end: s(-18 * D), price: 0.01, maxPerWallet: 5 }] },
-];
+// Demo drops removed: the Launchpad lists only real drops from the Worker (plus this browser's local preview submissions).
+export const DEMO: Drop[] = [];
 // ---- local preview submissions (browser only; the real flow POSTs /launchpad/submit to the Worker) ----
 const KEY = 'multisea-lp-preview';
 export const localDrops = (): Drop[] => { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { return []; } };
@@ -135,8 +116,3 @@ export const MOVE_GAS_UNITS = BigInt(LP.moveGasUnits);
 // Origin-chain gas: Base AT_MINT also sends the 4 COPY messages in the minter's tx; Base BATCHED only queues them (a mint that
 // completes a batch also flushes it, ≈ +1.3M gas once per K ids, not included); other chains send 1 REQUEST.
 export const OMNI_GAS_UNITS = (qty: number, hub: boolean, batched = false) => { const g = hub ? (batched ? LP.omniMintGasUnits.hubBatched : LP.omniMintGasUnits.hub) : LP.omniMintGasUnits.remote; return BigInt(g.first + g.perExtra * Math.max(0, qty - 1)); };
-// Demo "your NFTs" in a multichain drop (in-memory; a move just flips the Active chain after a short fake delay).
-export type Held = { id: number; active: string; moving?: string; minting?: number; queued?: boolean }; // minting: demo step 1-4 of a pending mint
-const HKEY = 'multisea-lp-held';
-export const demoHeld = (): Held[] => { try { const h = JSON.parse(sessionStorage.getItem(HKEY) || 'null'); if (Array.isArray(h)) return h; } catch {} return [{ id: 2396, active: 'base' }, { id: 1858, active: 'apechain' }, { id: 3958, active: 'robinhood' }]; };
-export const saveHeld = (h: Held[]) => sessionStorage.setItem(HKEY, JSON.stringify(h));

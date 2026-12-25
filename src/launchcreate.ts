@@ -338,7 +338,6 @@ function render() {
   ${done ? `<div class="okbox">${apiFeatures.includes('launchpad') ? (doneStatus === 'approved' ? `✓ <b>${esc(done)}</b> is approved and ready to deploy. Open its page on /launchpad, sign in with this wallet and press <b>Deploy</b> on each chain (you pay the gas and own the contract).` : `✓ <b>${esc(done)}</b> was saved and is under review${doneFlag ? ` (${esc(doneFlag)})` : ''}. Once MultiSea approves it, open its page on /launchpad, sign in with this wallet and press <b>Deploy</b> on each chain (you pay the gas and own the contract).`) : `✓ Local preview only: <b>${esc(done)}</b> was saved in this browser, not in MultiSea's review queue.${isLocalHost() ? ' Open <a href="/admin">/admin</a> to see it.' : ''}`}</div><p><a class="obtn" href="/launchpad">Back to Launchpad</a> <button class="obtn" data-act="new">Create another</button></p>` : `
   <ol class="ldsteps">${STEPS.map((n, i) => `<li class="${i === st.step ? 'on' : i < st.step ? 'done' : ''}"><button type="button" data-go="${i}" ${i > st.step ? 'disabled' : ''}><span>${i < st.step ? '✓' : i + 1}</span><em>${n}</em></button></li>`).join('')}</ol>
   <div class="ldstepn mut small">Step ${st.step + 1} of ${STEPS.length} · <b>${STEPS[st.step]}</b></div>
-  ${st.step === 0 && !st.name ? '<button type="button" class="pill ldfill" data-act="demo">Fill with LIL FOOTS demo</button>' : ''}
   <fieldset>${stepHtml()}</fieldset>
   ${pinProgress.active && pinProgress.total ? `<div class="lmpinbar" style="height:8px;background:#2a2a3a;border-radius:4px;overflow:hidden;margin:6px 0"><div style="height:100%;width:${Math.min(100, Math.round(100 * pinProgress.done / pinProgress.total))}%;background:#6c5ce7"></div></div>` : ''}
   ${pinProgress.active ? '<p class="mut small lmpinnote">Keep this tab open and the screen on. If it stops, pick the same files again and finished images are skipped.</p>' : ''}
@@ -506,9 +505,6 @@ app.addEventListener('click', e => {
   if (a === 'repin') { st.baseURI = ''; save(); render(); }
   if (a === 'deathclear') { setDeath(null); st.deathURI = ''; save(); render(); }
   if (a === 'new') { done = ''; doneStatus = ''; doneFlag = ''; st = blank(); save(); render(); }
-  if (a === 'demo') { st = { ...blank(), name: 'LIL FOOTS', symbol: 'FOOT', slug: 'lil-foots-v2', description: '4,404 tiny feet walking every chain. Demo drop for the launchpad preview.', website: 'https://multisea.io', x: 'https://x.com/lilfoots',
-    storage: 'own', baseURI: 'ipfs://bafybeidemolilfootsmetadata/', reveal: 'instant', mode: 'multichain', total: '4404', chains: { base: '', ethereum: '', apechain: '', bnb: '', robinhood: '' }, reserve: '0', royalty: '5',
-    phases: [{ name: 'Foot holders', kind: 'allowlist', start: iso(Date.now() + 2 * 86400e3), end: iso(Date.now() + 3 * 86400e3), usd: '0', price: '0', prices: { apechain: '0', bnb: '0' }, maxPerWallet: '1', allowlist: '0xca89ae48a5c61d13e78236daa4ac29ee588ea475\n0x000000000000000000000000000000000000f007' }, { name: 'Public', kind: 'public', start: iso(Date.now() + 3 * 86400e3), end: '', usd: '5', price: '0.003', prices: { apechain: '50', bnb: '0.01' }, maxPerWallet: '10', allowlist: '' }] }; save(); render(); }
 });
 app.addEventListener('dragover', e => { const d = (e.target as HTMLElement).closest('[data-drop]'); if (d) { e.preventDefault(); d.classList.add('over'); } });
 app.addEventListener('dragleave', e => (e.target as HTMLElement).closest('[data-drop]')?.classList.remove('over'));

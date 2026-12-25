@@ -17,7 +17,7 @@ import { FLAT_FEE_USD } from './xpaycore';
 import { AGENT_UI, AGENT_PREVIEW, isAgentDrop, agentCard, attackBox, demoAgents, ORA_FEE_WEI, type AgentView } from './agentdrop';
 import { isPackDrop, packMintBox, mintPack, fillPackMintQuote } from './packs';
 import { encodeTraits, traitGas, traitsCard, primeCost, loadTraits, saveTraits, fetchTraits, type TraitEnc } from './agenttraits';
-import { allDrops as demoAndLocal, findDrop as findLocal, localDrops, dropState, comingSoon, activePhase, nextPhase, countdown, minted, pct, FEE_BPS, GAS_UNITS, isMulti, priceOn, lzUsd, lzEta, mintLegs, legsUsd, HUB, MOVE_FEE_USD, MOVE_GAS_UNITS, OMNI_GAS_UNITS, isBatched, batchEta, batchShareUsd, demoHeld, saveHeld, MAX_PER_TX, type Drop, type Held } from './launchdata';
+import { allDrops as demoAndLocal, findDrop as findLocal, localDrops, dropState, comingSoon, activePhase, nextPhase, countdown, minted, pct, FEE_BPS, GAS_UNITS, isMulti, priceOn, lzUsd, lzEta, mintLegs, legsUsd, HUB, MOVE_FEE_USD, MOVE_GAS_UNITS, OMNI_GAS_UNITS, isBatched, batchEta, batchShareUsd, MAX_PER_TX, type Drop } from './launchdata';
 import { snapshotHolders, snapNote } from './lpholders';
 import { setPhasesCalldata, type RuleIn } from './lpmerkle';
 import { tbaTag, tbaUrl, TBA_CHAINS } from './tbakit';
@@ -438,37 +438,12 @@ function pendBox(d: Drop) {
    ${isBatched(d) && x.allDone && !x.flushed ? `<span class="mut small">Your NFT is already Active on ${o}: you can trade it or move it now. The escrow copies only matter once it moves.</span>` : ''}
    <span class="mut small">Demo only: no transaction was sent. Timings are simulated (real LayerZero delivery ≈ 1-5 min per hop${isBatched(d) ? `; a batch goes out every ${batchEta(d).k} IDs or ${batchEta(d).t} min` : ''}).</span></div>`;
 }
-let held: Held[] = demoHeld(); let moveId = 0; let moveDst = ''; let moveMsg = '';
-function heldBox(d: Drop) {
-  return `<div class="fcard ldheld"><div class="gh">Your NFTs <span class="mut small">demo</span></div>${held.map(h => `<div class="ldhrow"><img src="/img/lil-foots/m/${h.id}.webp" alt="" width="48" height="48"><div><b>${esc(d.symbol)} #${h.id}</b>${h.minting ? `<span class="ldactive moving">Minting… confirming across chains</span>` : h.queued ? `<span class="ldactive"><img class="cl" src="/logos/${h.active}.svg" alt="">Active on ${esc(chains[h.active]?.name)}</span><em class="ldq mut small">escrow copies queued for the next batch</em>` : h.moving ? `<span class="ldactive moving">Moving → ${esc(chains[h.moving]?.name)}…</span>` : `<span class="ldactive"><img class="cl" src="/logos/${h.active}.svg" alt="">Active on ${esc(chains[h.active]?.name)}</span>`}</div><button class="obtn sm" data-move="${h.id}" ${h.moving || h.minting ? 'disabled' : ''}>Move to chain</button></div>`).join('')}
-   <p class="mut small">An NFT is Active on one chain at a time. On every other chain the same ID is held by the escrow contract: it was minted there into escrow ${isBatched(d) ? 'in the batch after your mint (moving before that is fine: the destination creates it on arrival)' : 'when you minted'}.</p></div>`;
-}
-function moveModal(d: Drop) {
-  const h = held.find(x => x.id === moveId); if (!h) return '';
-  const dsts = d.chains.map(c => c.chain).filter(k => k !== h.active); if (!dsts.includes(moveDst)) moveDst = dsts[0];
-  const src = h.active; const r = rateOf(rates, src); const g = gp[src]; const nat = chains[src].native;
-  const lz = lzUsd(src, moveDst); const gasNat = g ? Number(MOVE_GAS_UNITS * g) / 1e18 : null; const gasUsd = gasNat != null && r ? gasNat * r : null;
-  const tot = lz + MOVE_FEE_USD + (gasUsd ?? 0);
-  return `<div class="ldmodal" role="dialog" aria-modal="true" aria-label="Move to chain"><div class="ldmodalin fcard">
-   <div class="ldmh"><b>Move ${esc(d.symbol)} #${h.id}</b><button class="x" data-act="mclose" aria-label="Close">✕</button></div>
-   <div class="ldmflow"><span><img class="cl" src="/logos/${src}.svg" alt=""> ${esc(chains[src].name)}<em>Active now → locked in escrow</em></span><b>→</b><span><img class="cl" src="/logos/${moveDst}.svg" alt=""> ${esc(chains[moveDst].name)}<em>released from escrow → Active</em></span></div>
-   <div class="gh">Destination</div><div class="ldchsel">${dsts.map(k => `<button class="ldch ${k === moveDst ? 'on' : ''}" data-dst="${k}"><img class="cl" src="/logos/${k}.svg" alt=""><span><b>${esc(chains[k].name)}</b><em>${lzEta(src, k)}</em></span></button>`).join('')}${solSoon(d) ? solSoonChip() : ''}</div>
-   <div class="kv bkv ldkv"><span>LayerZero fee (est.)</span><b>≈ $${lz.toFixed(2)} <i class="usd">paid in ${esc(nat)} on ${esc(chains[src].name)}; exact quote from escrow.quoteMove()</i></b>
-    <span>MultiSea move fee</span><b>$${MOVE_FEE_USD.toFixed(2)} <i class="usd">flat, in ${esc(nat)}</i></b>
-    <span>Source gas (est.)</span><b>${gasNat == null ? '<span class="spin"></span>' : `${fmt(gasNat, 7)} ${esc(nat)} <i class="usd">${usdTxt(gasUsd)}</i>`}</b>
-    <span>Arrives</span><b>${lzEta(src, moveDst)}</b>
-    <span>Total</span><b class="xtot">≈ $${tot.toFixed(2)}</b></div>
-   <p class="mut small">The token is never burned: it is locked in the escrow on ${esc(chains[src].name)} and the escrow on ${esc(chains[moveDst].name)} releases the same ID to you. If the message is delayed it can be retried; the token can't be Active on two chains.</p>
-   <button class="bbtn" data-act="domove">Move to ${esc(chains[moveDst].name)} · demo (no transaction)</button>
-   ${moveMsg ? `<div class="okbox small">${moveMsg}</div>` : ''}</div></div>`;
-}
 // Bitcoin Ordinals drops: order lifecycle paid -> inscribing -> delivered (or refunded in USDC after the delivery window).
 // Orders come from the Worker (/launchpad/:slug/orders?buyer=) once deployed; preview shows this browser's demo orders (labeled).
 type OrdOrder = { id: string; qty: number; usdc: number; btcAddr: string; paidAt: number; status: 'paid' | 'inscribing' | 'delivered' | 'refunded'; inscriptions?: string[]; refundTx?: string };
 function ordOrders(d: Drop): OrdOrder[] {
   try { const l = JSON.parse(localStorage.getItem('multisea-ord-orders:' + d.slug) || 'null'); if (l) return l; } catch {}
-  const now = Date.now(), p = +(d.ordinals?.priceUsdc || 0);
-  return [{ id: 'ord-0003', qty: 2, usdc: p * 2, btcAddr: 'bc1p…demo', paidAt: now - 9 * 60e3, status: 'paid' }, { id: 'ord-0002', qty: 1, usdc: p, btcAddr: 'bc1p…demo', paidAt: now - 2.2 * 3600e3, status: 'inscribing' }, { id: 'ord-0001', qty: 3, usdc: p * 3, btcAddr: 'bc1p…demo', paidAt: now - 26 * 3600e3, status: 'delivered', inscriptions: ['i0', 'i1', 'i2'] }];
+  return [];
 }
 function ordBox(d: Drop) {
   const o = d.ordinals || { priceUsdc: 0, orderLimit: 50, deliveryHours: 6, feeBps: 50 }; const H = o.deliveryHours || 6;
@@ -580,8 +555,7 @@ function dropPage(d: Drop) {
    </div><div class="ldmain ldphwrap"><div class="gh pad">Phases</div><div class="ldphs">${phaseRows(d)}</div></div>
    <aside class="ldside">${d.mode === 'ordinals' ? ordBox(d) : ''}${revealBox(d)}${mintBox(d)}${SOLANA_ON && (d as any).remote && (d as any).raw?.solana && !soon ? '<div data-solcard></div>' : ''}${AGENT_UI && isAgentDrop(d) ? agentBox(d) : ''}${soon ? '' : alBox(d)}
     <div class="fcard small"><div class="kv"><span>Supply</span><b>${d.maxSupply.toLocaleString()}</b><span>Royalty (ERC-2981)</span><b>${d.royaltyBps / 100}%</b><span>Reveal</span><b>${d.reveal === 'instant' ? 'Instant' : 'Delayed'}</b><span>Standard</span><b>${isPackDrop(d) ? 'ERC-1155 packs + ERC-721 cards' : isAgentDrop(d) ? 'ERC-463N7 agents (experimental, unaudited)' : isMulti(d) ? 'ERC-721 + LayerZero V2 escrow' : 'ERC-721A'}</b>${isMulti(d) ? `<span>Supply model</span><b>Shared · IDs assigned by the Base hub</b><span>Each mint creates</span><b>1 Active + ${d.chains.length - 1} escrow copies${isBatched(d) ? ` <i class="usd">batched every ${batchEta(d).k} IDs / ${batchEta(d).t} min</i>` : ''}</b><span>Move between chains</span><b>LZ fee + $${MOVE_FEE_USD.toFixed(2)}</b>` : ''}${tbaDrop(d) ? `<span>NFT wallets</span><b>ERC-6551 (Tokenbound V3) on ${d.chains.filter(c => (TBA_CHAINS as readonly string[]).includes(c.chain)).map(c => esc(chains[c.chain]?.name || c.chain)).join(', ')}${d.deployed ? ` · <a href="${tbaUrl(d.slug, 1)}">#1's wallet →</a>` : ''}</b>` : ''}<span>After mint</span><b>Trades on MultiSea</b></div></div>
-   ${isMulti(d) && !soon ? heldBox(d) : ''}
-   </aside></div></section>${moveId ? moveModal(d) : ''}`;
+   </aside></div></section>`;
 }
 function tick() {
   document.querySelectorAll<HTMLElement>('[data-cd]').forEach(e => { e.textContent = countdown(+e.dataset.cd!).text; });
@@ -612,18 +586,9 @@ app.addEventListener('click', e => {
   if (sa && !t.closest('[data-solcard]')) { e.preventDefault(); import('./solwallet').then(m => m.connectSol(sa.dataset.solw!)).then(pk => { solAddr = pk.toBase58(); render(); }).catch(x => { depMsg = `<span class="err">${esc(x?.message || x)}</span>`; render(); }); return; }
   const ag = t.closest('[data-agfeed],[data-agatk],[data-agdo],[data-agcancel],[data-agload],[data-agtrib],[data-agtr],[data-agclaim],[data-agadd]') as HTMLElement | null;
   if (ag) { const d = findDrop(slug); if (d) (ag.hasAttribute('data-agclaim') || ag.hasAttribute('data-agadd') ? onGrowth(d, ag) : onAgent(d, ag)); return; }
-  const el = t.closest('[data-tab],[data-ch],[data-q],[data-act],[data-move],[data-dst],[data-deploy],[data-art]') as HTMLElement | null; if (!el) { if (t.classList.contains('ldmodal')) { moveId = 0; moveMsg = ''; render(); } return; }
+  const el = t.closest('[data-tab],[data-ch],[data-q],[data-act],[data-deploy],[data-art]') as HTMLElement | null; if (!el) { return; }
   if (el.dataset.tab) { tab = el.dataset.tab as any; render(); return; }
   const d = findDrop(slug); if (!d) return;
-  if (el.dataset.move) { moveId = +el.dataset.move; moveDst = ''; moveMsg = ''; const h = held.find(x => x.id === moveId); if (h && gp[h.active] === undefined) loadGas({ ...d, chains: [{ chain: h.active, supply: 0, minted: 0 }] }).then(render); render(); return; }
-  if (el.dataset.dst) { moveDst = el.dataset.dst; moveMsg = ''; render(); return; }
-  if (el.dataset.act === 'mclose') { moveId = 0; moveMsg = ''; render(); return; }
-  if (el.dataset.act === 'domove') {
-    const h = held.find(x => x.id === moveId); if (!h) return; const dst = moveDst;
-    h.moving = dst; saveHeld(held); moveId = 0; moveMsg = ''; render();
-    setTimeout(() => { h.active = dst; delete h.moving; saveHeld(held); render(); }, 2500);
-    return;
-  }
   if (el.dataset.ch) { chainSel = el.dataset.ch; qty = 1; demoMsg = ''; if (pend?.done) pend = null; render(); }
   if (el.dataset.q) { qty = el.dataset.q === 'max' ? 999 : Math.max(1, qty + +el.dataset.q); demoMsg = ''; render(); }
   if (el.dataset.act === 'alcheck') {
@@ -811,11 +776,9 @@ app.addEventListener('click', e => {
     const c = d.chains.find(x => x.chain === chainSel)!; const start = minted(d) + 1; const q = qty;
     pend = { origin: c.chain, qty: q, start, t0: Date.now(), batch: d.queue?.batch }; c.minted += q; // demo counter only
     if (isBatched(d) && d.queue) d.queue.ids += q; // this mint's copies join the current batch (demo state)
-    const h: Held = { id: Math.min(start, d.maxSupply), active: c.chain, minting: 1 };
-    held.unshift(h); saveHeld(held.filter(x => !x.minting));
     const iv = setInterval(() => { if (!pend) return clearInterval(iv); const x = pendSteps(d, pend);
-      if (x.allDone && !pend.done) { pend.done = true; delete h.minting; if (!x.flushed) h.queued = true; saveHeld(held); }
-      if (x.flushed) { delete h.queued; if (isBatched(d) && d.queue && d.queue.ids >= 0) { const b = d.queue; b.batch += 1; b.ids = 0; b.ageMin = 0; } saveHeld(held); clearInterval(iv); }
+      if (x.allDone && !pend.done) { pend.done = true;  }
+      if (x.flushed) { if (isBatched(d) && d.queue && d.queue.ids >= 0) { const b = d.queue; b.batch += 1; b.ids = 0; b.ageMin = 0; } clearInterval(iv); }
       render(); }, 400);
     render(); return;
   }
